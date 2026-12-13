@@ -49,7 +49,7 @@ def label_data(b: Batch) -> LabelData:
         batch_code=b.batch_code,
         product=b.product.name,
         sku=b.product.sku,
-        grade=b.grade.name,
+        grade=b.grade.name if b.grade else "—",
         warehouse=f"{b.warehouse.code} - {b.warehouse.name}",
         received=b.received_date,
         supplier_best_before=b.supplier_best_before,

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, ArrowLeft, Pencil, Power, PowerOff, ScanBarcode } from 'lucide-react'
+import { AlertTriangle, ArrowDownToLine, ArrowLeft, ArrowUpFromLine, Pencil, Power, PowerOff, ScanBarcode } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { toast } from 'sonner'
@@ -24,10 +24,12 @@ import { useAuth } from '@/lib/auth/auth-context'
 import { formatDateTime } from '@/lib/format'
 import { nullable, toastError } from '@/lib/forms'
 import { MAX_BARCODES, sameBarcode } from '@/lib/productMedia'
-import { UNIT_SUGGESTIONS } from '@/lib/stock'
+import { stockUnusableReason, UNIT_SUGGESTIONS } from '@/lib/stock'
 import { codeField, nameField, optionalText } from '@/lib/validation'
 import { categoriesConfig } from '@/features/master/configs'
+import type { StockStartState } from '@/features/simple/stock'
 
+import { PreferredDealerCard } from './price-warning'
 import { CurrentPricesCard, PriceHistoryCard } from './prices'
 import { type ActiveCamera, BarcodeListField, type ImageChange, KEEP_IMAGE, ProductImageField, ProductThumb, saveImageChange } from './product-media'
 
@@ -271,6 +273,8 @@ export function ProductDetailPage() {
   if (q.isError) return <>{back}<ErrorState error={q.error} onRetry={() => void q.refetch()} /></>
   if (!q.data) return <>{back}<Skeleton className="h-40 w-full" /></>
   const p = q.data
+  // Only active products counted in whole units can be moved with Stock In / Stock Out.
+  const stockReady = !stockUnusableReason(p)
 
   return (
     <>
@@ -279,16 +283,29 @@ export function ProductDetailPage() {
         title={p.name}
         description={`Product code ${p.sku}`}
         actions={
-          canManage ? (
-            <>
-              <Button variant="outline" onClick={() => toggle.ask(p)}>
-                {p.is_active ? <PowerOff /> : <Power />} {p.is_active ? 'Deactivate' : 'Reactivate'}
+          <>
+            {/* Straight to Stock In / Stock Out with this product chosen (e.g. right after a scan). */}
+            {stockReady && can('stock.receive') ? (
+              <Button variant="outline" onClick={() => navigate('/stock?tab=in', { state: { product: p } satisfies StockStartState })}>
+                <ArrowDownToLine /> Stock In
               </Button>
-              <Button onClick={() => setEditing(true)}>
-                <Pencil /> Edit
+            ) : null}
+            {stockReady && can('stock.issue') ? (
+              <Button variant="outline" onClick={() => navigate('/stock?tab=out', { state: { product: p } satisfies StockStartState })}>
+                <ArrowUpFromLine /> Stock Out
               </Button>
-            </>
-          ) : null
+            ) : null}
+            {canManage ? (
+              <>
+                <Button variant="outline" onClick={() => toggle.ask(p)}>
+                  {p.is_active ? <PowerOff /> : <Power />} {p.is_active ? 'Deactivate' : 'Reactivate'}
+                </Button>
+                <Button onClick={() => setEditing(true)}>
+                  <Pencil /> Edit
+                </Button>
+              </>
+            ) : null}
+          </>
         }
       />
       <div className="grid gap-6">
@@ -366,6 +383,7 @@ export function ProductDetailPage() {
         </Card>
         {can('suppliers.read') ? (
           <>
+            <PreferredDealerCard product={p} />
             <CurrentPricesCard scope={{ productId: p.id }} canRecord={can('suppliers.manage') && p.is_active} unit={p.unit} />
             <PriceHistoryCard scope={{ productId: p.id }} />
           </>

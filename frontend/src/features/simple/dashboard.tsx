@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, Boxes, ClipboardList, Package } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { Activity, AlertTriangle, ArrowDownToLine, ArrowUpFromLine, BellRing, Boxes, ClipboardList, Layers, Package, PackageCheck, PackageX, Wallet } from 'lucide-react'
+import { type ReactNode, useState } from 'react'
 import { Link } from 'react-router'
 
 import { AccessDenied, EmptyState, ErrorState } from '@/components/data/states'
@@ -11,29 +11,86 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { api } from '@/lib/api/client'
-import type { StockDashboard } from '@/lib/api/types'
+import type { RecentStockDoc, StockDashboard, TrendGranularity } from '@/lib/api/types'
 import { useAuth } from '@/lib/auth/auth-context'
 import { formatBusinessDate, formatDateTime } from '@/lib/format'
-import { movementLabel } from '@/lib/stock'
+import { formatMoney, formatQty, issueReasonLabel, movementLabel } from '@/lib/stock'
 import { cn } from '@/lib/utils'
+
+import { GranularityToggle, MovementTrendChart, REFRESH_MS, useMovementTrends } from './stock-charts'
 
 const NUMBER = new Intl.NumberFormat('en-US')
 
-function StatCard({ label, value, icon, tone, to }: { label: string; value: number; icon: ReactNode; tone?: 'warning'; to?: string }) {
+function StatCard({ label, value, hint, icon, tone, to }: { label: string; value: number | string; hint?: string; icon: ReactNode; tone?: 'warning'; to?: string }) {
+  const alarming = tone === 'warning' && typeof value === 'number' && value > 0
   const body = (
-    <Card className={cn('h-full transition-colors', to && 'hover:border-primary/40', tone === 'warning' && value > 0 && 'border-amber-500/50')}>
+    <Card className={cn('h-full transition-colors', to && 'hover:border-primary/40', alarming && 'border-amber-500/50')}>
       <CardContent className="flex items-center gap-4 p-5">
-        <div className={cn('grid size-11 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary', tone === 'warning' && value > 0 && 'bg-amber-500/15 text-amber-600 dark:text-amber-400')}>
+        <div className={cn('grid size-11 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary', alarming && 'bg-amber-500/15 text-amber-600 dark:text-amber-400')}>
           {icon}
         </div>
         <div className="min-w-0">
           <p className="text-sm text-muted-foreground">{label}</p>
-          <p className="text-2xl font-semibold tabular-nums">{NUMBER.format(value)}</p>
+          <p className="truncate text-2xl font-semibold tabular-nums">{typeof value === 'number' ? NUMBER.format(value) : value}</p>
+          {hint ? <p className="truncate text-xs text-muted-foreground">{hint}</p> : null}
         </div>
       </CardContent>
     </Card>
   )
   return to ? <Link to={to} className="block rounded-xl focus-visible:outline-2 focus-visible:outline-ring">{body}</Link> : body
+}
+
+/** Stock In / Stock Out trend of the last 30 days (Phase 6). */
+function TrendCard({ canOpenReports }: { canOpenReports: boolean }) {
+  const [granularity, setGranularity] = useState<TrendGranularity>('day')
+  const q = useMovementTrends({ granularity })
+  return (
+    <Card>
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+        <CardTitle className="text-base">Stock in vs stock out (last 30 days)</CardTitle>
+        <div className="flex items-center gap-3">
+          <GranularityToggle value={granularity} onChange={setGranularity} />
+          {canOpenReports ? <Link to="/reports?tab=analytics" className="text-sm text-primary hover:underline">More analytics</Link> : null}
+        </div>
+      </CardHeader>
+      <CardContent><MovementTrendChart query={q} /></CardContent>
+    </Card>
+  )
+}
+
+/** The latest Stock In or Stock Out documents, linking to the Stock In/Out page. */
+function RecentDocs({ title, docs, kind, canOpen }: { title: string; docs: RecentStockDoc[]; kind: 'in' | 'out'; canOpen: boolean }) {
+  const Icon = kind === 'in' ? ArrowDownToLine : ArrowUpFromLine
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center justify-between gap-2">
+        <CardTitle className="flex items-center gap-2 text-base"><Icon className="size-4 text-muted-foreground" /> {title}</CardTitle>
+        {canOpen ? <Link to={`/stock?tab=${kind === 'in' ? 'in' : 'out'}`} className="text-sm text-primary hover:underline">{kind === 'in' ? 'Stock in' : 'Stock out'}</Link> : null}
+      </CardHeader>
+      <CardContent>
+        {docs.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{kind === 'in' ? 'No stock received yet.' : 'No stock issued yet.'}</p>
+        ) : (
+          <ul className="flex flex-col divide-y">
+            {docs.map((r) => (
+              <li key={r.id} className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium">{r.product_name}</p>
+                  <p className="truncate text-xs text-muted-foreground">
+                    {r.number} · {formatDateTime(r.performed_at)}
+                    {r.detail ? ` · ${kind === 'in' ? r.detail : issueReasonLabel(r.detail)}` : ''}
+                  </p>
+                </div>
+                <span className={cn('shrink-0 text-sm font-semibold tabular-nums', kind === 'in' ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400')}>
+                  {kind === 'in' ? '+' : '−'}{NUMBER.format(r.quantity)} {r.unit}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
+  )
 }
 
 export function SimpleDashboardPage() {
@@ -43,6 +100,7 @@ export function SimpleDashboardPage() {
     queryKey: ['/stock/dashboard'],
     queryFn: ({ signal }) => api.get<StockDashboard>('/stock/dashboard', undefined, signal),
     enabled: allowed,
+    refetchInterval: REFRESH_MS,
   })
   if (!allowed) return <AccessDenied />
 
@@ -53,16 +111,33 @@ export function SimpleDashboardPage() {
       {q.isError ? (
         <ErrorState error={q.error} onRetry={() => void q.refetch()} />
       ) : !d ? (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          {[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-[88px] rounded-xl" />)}
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+          {[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-[88px] rounded-xl" />)}
         </div>
       ) : (
         <div className="flex flex-col gap-6">
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <StatCard label="Total products" value={d.total_products} icon={<Package className="size-5" />} to="/products" />
-            <StatCard label="Total stock quantity" value={d.total_stock_quantity} icon={<Boxes className="size-5" />} to="/products" />
-            <StatCard label="Low-stock products" value={d.low_stock_count} icon={<AlertTriangle className="size-5" />} tone="warning" to="/alerts" />
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            <StatCard label="Active products" value={d.total_products} icon={<Package className="size-5" />} to="/products" />
+            <StatCard label="Stock on hand" value={d.on_hand_quantity} hint="All units, all products" icon={<Boxes className="size-5" />} to="/products" />
+            <StatCard label="Available stock" value={d.available_quantity} hint="On hand that can be issued" icon={<PackageCheck className="size-5" />} to="/products" />
+            {d.stock_value !== null ? (
+              <StatCard label="Stock value" value={formatMoney(d.stock_value)} hint={d.unpriced_quantity ? `${formatQty(d.unpriced_quantity)} unit(s) without a cost not valued` : 'At purchase cost'} icon={<Wallet className="size-5" />} to="/reports?tab=analytics" />
+            ) : null}
+            <StatCard label="Low-stock products" value={d.low_stock_count} hint="At or below their minimum" icon={<AlertTriangle className="size-5" />} tone="warning" to="/alerts" />
+            <StatCard label="Out of stock" value={d.out_of_stock_count} hint="Active products with none available" icon={<PackageX className="size-5" />} tone="warning" to="/alerts" />
+            <StatCard label="Active batches" value={d.active_batches} hint="Batches with stock left" icon={<Layers className="size-5" />} to="/stock?tab=batches" />
+            <StatCard label="Active alerts" value={d.active_alert_count} icon={<BellRing className="size-5" />} tone="warning" to="/alerts" />
+            <StatCard label={`Stock in (${d.period_days} days)`} value={d.stock_in_quantity} hint={`${d.stock_in_count} receipt${d.stock_in_count === 1 ? '' : 's'}`} icon={<ArrowDownToLine className="size-5" />} to="/stock?tab=in" />
+            <StatCard label={`Stock out (${d.period_days} days)`} value={d.stock_out_quantity} hint={`${d.stock_out_count} issue${d.stock_out_count === 1 ? '' : 's'}`} icon={<ArrowUpFromLine className="size-5" />} to="/stock?tab=out" />
+            <StatCard label={`Movements (${d.period_days} days)`} value={d.movement_count} hint="Ledger entries" icon={<Activity className="size-5" />} to="/stock?tab=history" />
             <StatCard label="Pending purchase orders" value={d.pending_po_count} icon={<ClipboardList className="size-5" />} to="/purchase-orders" />
+          </div>
+
+          <TrendCard canOpenReports={can('reports.read')} />
+
+          <div className="grid gap-6 md:grid-cols-2">
+            <RecentDocs title="Recent stock in" docs={d.recent_stock_in} kind="in" canOpen={can('inventory.read')} />
+            <RecentDocs title="Recent stock out" docs={d.recent_stock_out} kind="out" canOpen={can('inventory.read')} />
           </div>
 
           <div className="grid gap-6 xl:grid-cols-3">

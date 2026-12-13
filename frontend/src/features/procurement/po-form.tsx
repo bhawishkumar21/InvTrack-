@@ -1,9 +1,9 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, Loader2, Plus, Save, Trash2 } from 'lucide-react'
-import { useMemo, useState } from 'react'
-import { Controller, useFieldArray, useForm, useWatch } from 'react-hook-form'
-import { Link, useNavigate, useParams } from 'react-router'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Controller, type UseFormReturn, useFieldArray, useForm, useWatch } from 'react-hook-form'
+import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { toast } from 'sonner'
 import { z } from 'zod'
 
@@ -12,16 +12,19 @@ import { FieldShell, NONE, SelectField, TextAreaField, TextField } from '@/compo
 import { PageHeader } from '@/components/PageHeader'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api } from '@/lib/api/client'
 import { useOptions, useWrite } from '@/lib/api/hooks'
 import type { Grade, Partner, Product, PurchaseOrder, Warehouse } from '@/lib/api/types'
 import { useAuth } from '@/lib/auth/auth-context'
-import { businessToday } from '@/lib/format'
+import { isAbove, isCounted, type POPrefill, priceDifference } from '@/lib/stock'
+import { businessToday, formatDateTime } from '@/lib/format'
 import { applyServerErrors, nullable } from '@/lib/forms'
 import { formatKg, fromGrams, isKg, toGrams } from '@/lib/qty'
 import { cn } from '@/lib/utils'
+import { PriceDecisionButtons, PriceIncreaseNotice, usePriceReview } from '@/features/simple/price-warning'
 
 const kgText = z.string().trim().refine((v) => v === '' || (isKg(v) && toGrams(v) > 0n), 'kg > 0, up to 3 decimals')
 const cratesText = z.string().trim().refine((v) => v === '' || (/^\d{1,7}$/.test(v) && Number(v) > 0), 'Whole number > 0')
@@ -36,6 +39,10 @@ const lineSchema = z
     unit_price: moneyText,
     price_unit: z.string(),
     notes: z.string().max(2000),
+    /** Phase 7: the recorded dealer price this line is based on ('' = none). */
+    reference_price_id: z.string(),
+    /** Phase 7: explicit confirmation to order above the last accepted price after a rejection. */
+    confirm_price_override: z.boolean(),
   })
   .superRefine((l, ctx) => {
     if (!l.ordered_crates && !l.ordered_kg) ctx.addIssue({ code: 'custom', path: ['ordered_kg'], message: 'Enter crates and/or kg' })
@@ -56,7 +63,10 @@ const schema = z
   .refine((v) => !v.expected_date || v.expected_date >= v.order_date, { path: ['expected_date'], message: 'Cannot be before the order date' })
 type Form = z.infer<typeof schema>
 
-const emptyLine: Form['lines'][number] = { product_id: '', grade_id: NONE, ordered_crates: '', ordered_kg: '', unit_price: '', price_unit: NONE, notes: '' }
+const emptyLine: Form['lines'][number] = { product_id: '', grade_id: NONE, ordered_crates: '', ordered_kg: '', unit_price: '', price_unit: NONE, notes: '', reference_price_id: '', confirm_price_override: false }
+
+/** Known recorded prices by id (from the order or the pre-fill), to show the reference price. */
+type RefPrices = Map<string, { unit_price: string; recorded_at?: string }>
 
 function toForm(po: PurchaseOrder): Form {
   return {
@@ -73,6 +83,8 @@ function toForm(po: PurchaseOrder): Form {
       unit_price: l.unit_price ?? '',
       price_unit: l.price_unit ?? NONE,
       notes: l.notes ?? '',
+      reference_price_id: l.reference_price_id ?? '',
+      confirm_price_override: false,
     })),
   }
 }
@@ -92,6 +104,8 @@ function toPayload(f: Form) {
       unit_price: l.unit_price || null,
       price_unit: l.unit_price ? l.price_unit : null,
       notes: nullable(l.notes),
+      reference_price_id: l.reference_price_id || null,
+      confirm_price_override: l.confirm_price_override,
     })),
   }
 }
@@ -149,6 +163,19 @@ export function PurchaseOrderFormPage() {
   return <POForm key={existing.data?.version ?? 'new'} po={existing.data ?? null} />
 }
 
+/** Start values for a new order, optionally pre-filled from a reorder suggestion. */
+function fromPrefill(prefill?: POPrefill): Form {
+  const lines = (prefill?.lines ?? []).map((l) => ({
+    ...emptyLine,
+    product_id: l.product_id,
+    ordered_crates: l.ordered_crates > 0 ? String(l.ordered_crates) : '',
+    unit_price: l.unit_price ?? '',
+    price_unit: l.unit_price ? 'CRATE' : NONE,
+    reference_price_id: l.unit_price && l.reference_price_id ? l.reference_price_id : '',
+  }))
+  return { supplier_id: prefill?.supplier_id ?? '', warehouse_id: '', order_date: businessToday(), expected_date: '', notes: prefill?.note ?? '', lines: lines.length ? lines : [emptyLine] }
+}
+
 function POForm({ po }: { po: PurchaseOrder | null }) {
   const navigate = useNavigate()
   const suppliers = useOptions<Partner>('/suppliers')
@@ -157,10 +184,19 @@ function POForm({ po }: { po: PurchaseOrder | null }) {
   const grades = useOptions<Grade>('/product-grades')
   const productById = useMemo(() => new Map((products.data ?? []).map((p) => [p.id, p])), [products.data])
   const [formError, setFormError] = useState<string | null>(null)
+  // A new order may arrive pre-filled from a reorder suggestion; it is only a draft until saved.
+  const prefill = (useLocation().state as { prefill?: POPrefill } | null)?.prefill
+  // Recorded prices the lines were based on: from the saved order, or from the pre-fill.
+  const refPrices = useMemo<RefPrices>(() => {
+    const m: RefPrices = new Map()
+    for (const l of po?.lines ?? []) if (l.reference_price) m.set(l.reference_price.id, l.reference_price)
+    for (const l of prefill?.lines ?? []) if (l.reference_price_id && l.unit_price) m.set(l.reference_price_id, { unit_price: l.unit_price })
+    return m
+  }, [po, prefill])
 
   const form = useForm<Form>({
     resolver: zodResolver(schema),
-    defaultValues: po ? toForm(po) : { supplier_id: '', warehouse_id: '', order_date: businessToday(), expected_date: '', notes: '', lines: [emptyLine] },
+    defaultValues: po ? toForm(po) : fromPrefill(prefill),
   })
   const { fields, append, remove } = useFieldArray({ control: form.control, name: 'lines' })
   const lines = useWatch({ control: form.control, name: 'lines' })
@@ -178,12 +214,15 @@ function POForm({ po }: { po: PurchaseOrder | null }) {
       toast.success(po ? `Saved ${saved.po_number}` : `Created ${saved.po_number}`, { description: 'Saved as draft. Submit it for approval when ready.' })
       navigate(`/purchase-orders/${saved.id}`)
     } catch (err) {
-      setFormError(applyServerErrors(err, form.setError, ['supplier_id', 'warehouse_id', 'order_date', 'expected_date', 'notes']))
+      const lineFields = f.lines.flatMap((_, i) => ['unit_price', 'reference_price_id', 'confirm_price_override', 'product_id', 'ordered_crates', 'ordered_kg'].map((k) => `lines.${i}.${k}`))
+      setFormError(applyServerErrors(err, form.setError, ['supplier_id', 'warehouse_id', 'order_date', 'expected_date', 'notes', ...lineFields]))
     }
   })
 
   const totalKg = fromGrams(lines.reduce((s, l) => s + (isKg(l.ordered_kg) ? toGrams(l.ordered_kg) : 0n), 0n))
   const totalCrates = lines.reduce((s, l) => s + (/^\d+$/.test(l.ordered_crates) ? Number(l.ordered_crates) : 0), 0)
+  const allCounted = lines.length > 0 && lines.every((l) => { const p = productById.get(l.product_id); return !!p && isCounted(p) })
+  const supplierId = useWatch({ control: form.control, name: 'supplier_id' })
 
   return (
     <form onSubmit={onSubmit} noValidate>
@@ -239,7 +278,7 @@ function POForm({ po }: { po: PurchaseOrder | null }) {
                   </div>
                   <SelectField control={form.control} name={`lines.${i}.grade_id`} label="Grade" className="lg:col-span-2"
                     options={[{ value: NONE, label: 'Any grade' }, ...(grades.data ?? []).filter((g) => !g.is_rejection).map((g) => ({ value: g.id, label: g.name }))]} />
-                  <TextField register={form.register} name={`lines.${i}.ordered_crates`} label="Crates" inputMode="numeric" className="lg:col-span-2"
+                  <TextField register={form.register} name={`lines.${i}.ordered_crates`} label={product && isCounted(product) ? `Quantity (${product.unit})` : 'Crates'} inputMode="numeric" className="lg:col-span-2"
                     disabled={product ? !product.track_crates : false} error={e?.ordered_crates?.message}
                     hint={product && !product.track_crates ? 'Not tracked in crates' : undefined} />
                   <TextField register={form.register} name={`lines.${i}.ordered_kg`} label="Weight (kg)" inputMode="decimal" placeholder="0.000" className="lg:col-span-2"
@@ -259,7 +298,7 @@ function POForm({ po }: { po: PurchaseOrder | null }) {
                           <SelectContent>
                             <SelectItem value={NONE}>No price</SelectItem>
                             <SelectItem value="KG">per kg</SelectItem>
-                            <SelectItem value="CRATE">per crate</SelectItem>
+                            <SelectItem value="CRATE">{product && isCounted(product) ? `per ${product.unit}` : 'per crate'}</SelectItem>
                           </SelectContent>
                         </Select>
                       </FieldShell>
@@ -269,6 +308,7 @@ function POForm({ po }: { po: PurchaseOrder | null }) {
                       <span className="text-xs text-muted-foreground">Line value</span>
                       <span className={cn('tabular text-sm font-medium', !value && 'text-muted-foreground')}>{value ? `PKR ${value}` : '—'}</span>
                     </div>
+                    <LinePriceGuard form={form} index={i} supplierId={supplierId} product={product} refPrices={refPrices} />
                   </div>
                 </div>
               )
@@ -277,7 +317,7 @@ function POForm({ po }: { po: PurchaseOrder | null }) {
           </CardContent>
           <div className="flex flex-wrap items-center justify-end gap-x-6 gap-y-1 border-t bg-muted/30 px-4 py-3 text-sm">
             <span className="text-muted-foreground">Totals</span>
-            <span className="tabular font-medium">{totalCrates.toLocaleString('en-US')} crates</span>
+            <span className="tabular font-medium">{totalCrates.toLocaleString('en-US')} {allCounted ? 'units' : 'crates'}</span>
             <span className="tabular font-medium">{formatKg(totalKg)}</span>
           </div>
         </Card>
@@ -287,5 +327,86 @@ function POForm({ po }: { po: PurchaseOrder | null }) {
         {formError ? <p className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive" role="alert">{formError}</p> : null}
       </fieldset>
     </form>
+  )
+}
+
+/**
+ * Phase 7, under each line: the recorded price the line is based on, the dealer's LATEST recorded
+ * price and the difference (always visible while editing), and the price-warning rules: an
+ * undecided increase of the preferred dealer must be accepted or rejected first; ordering above
+ * the last accepted price after a rejection needs an explicit, audited confirmation. Counted
+ * products only (a dealer price is per product unit); weighed products are never compared.
+ */
+function LinePriceGuard({ form, index, supplierId, product, refPrices }: { form: UseFormReturn<Form>; index: number; supplierId: string; product: Product | undefined; refPrices: RefPrices }) {
+  const { can } = useAuth()
+  const line = useWatch({ control: form.control, name: `lines.${index}` })
+  const counted = !!product && isCounted(product)
+  const review = usePriceReview(product?.id, supplierId, can('suppliers.read') && counted && !!supplierId)
+  const confirmError = form.formState.errors.lines?.[index]?.confirm_price_override?.message
+  const refError = form.formState.errors.lines?.[index]?.reference_price_id?.message
+
+  // A reference belongs to one dealer and product: the user changing either drops it (and any
+  // confirmation). Keyed on the form values, not on the product list loading.
+  const productId = line?.product_id ?? ''
+  const seen = useRef({ supplierId, productId })
+  useEffect(() => {
+    const before = seen.current
+    if (before.supplierId !== supplierId || before.productId !== productId) {
+      seen.current = { supplierId, productId }
+      if (form.getValues(`lines.${index}.reference_price_id`)) form.setValue(`lines.${index}.reference_price_id`, '')
+      if (form.getValues(`lines.${index}.confirm_price_override`)) form.setValue(`lines.${index}.confirm_price_override`, false)
+    }
+  }, [supplierId, productId, form, index])
+
+  if (!product || !line) return null
+  if (!counted) {
+    return line.reference_price_id || refError ? <p className="text-xs text-destructive lg:col-span-12">{refError ?? 'Weighed products cannot use a recorded dealer price.'}</p> : null
+  }
+  const r = review.data
+  const ref = line.reference_price_id ? refPrices.get(line.reference_price_id) : undefined
+  const priced = line.price_unit === 'CRATE' && !!line.unit_price
+  const diff = r?.latest && priced ? priceDifference(line.unit_price, r.latest.unit_price) : null
+  const above = priced && isAbove(line.unit_price, r?.baseline?.unit_price)
+  const pendingBlock = r?.status === 'INCREASE_PENDING' && r.preferred_dealer?.id === supplierId && above
+  const needsConfirm = (r?.status === 'INCREASE_REJECTED' && above) || !!confirmError
+  return (
+    <div className="flex flex-col gap-2 text-xs lg:col-span-12" data-testid={`line-price-${index}`}>
+      {review.isError ? <span className="text-destructive">Could not load the dealer's recorded price.</span> : null}
+      {can('suppliers.read') && supplierId ? (
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground tabular-nums">
+          {ref ? <span>Based on recorded price PKR {ref.unit_price}{ref.recorded_at ? ` (${formatDateTime(ref.recorded_at)})` : ''}</span> : line.reference_price_id ? <span>Based on a recorded dealer price</span> : null}
+          {review.isLoading ? <span>Loading dealer price…</span> : r?.latest ? (
+            <span>Latest recorded price from {r.dealer?.name}: PKR {r.latest.unit_price} per {product.unit} ({formatDateTime(r.latest.recorded_at)})</span>
+          ) : r ? <span>No recorded price from this dealer</span> : null}
+          {diff !== null ? (
+            <span data-testid={`line-diff-${index}`} className={cn('font-medium', diff.startsWith('+') ? 'text-red-600 dark:text-red-400' : diff.startsWith('-') ? 'text-emerald-700 dark:text-emerald-400' : '')}>
+              Difference from latest: {diff === '0.00' ? 'none' : `PKR ${diff}`}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+      {refError ? <span className="text-destructive">{refError}</span> : null}
+      {r && pendingBlock ? (
+        <div className="flex flex-col gap-2">
+          <PriceIncreaseNotice review={r} />
+          <span>Accept or reject the increase before ordering above the last accepted price (PKR {r.baseline?.unit_price}).</span>
+          <PriceDecisionButtons review={r} size="sm" />
+        </div>
+      ) : null}
+      {needsConfirm ? (
+        <div className="flex flex-col gap-2">
+          {r && r.status === 'INCREASE_REJECTED' ? <PriceIncreaseNotice review={r} /> : null}
+          <Controller control={form.control} name={`lines.${index}.confirm_price_override`} render={({ field }) => (
+            <label className="flex items-start gap-2 text-sm">
+              <Checkbox checked={field.value} onCheckedChange={(v) => field.onChange(v === true)} aria-label={`Confirm price override on line ${index + 1}`} />
+              <span>
+                I confirm ordering above the last accepted price{r?.baseline ? ` (PKR ${r.baseline.unit_price})` : ''} although the increase was rejected. This override is recorded in the audit log.
+              </span>
+            </label>
+          )} />
+          {confirmError ? <span className="text-destructive">{confirmError}</span> : null}
+        </div>
+      ) : null}
+    </div>
   )
 }

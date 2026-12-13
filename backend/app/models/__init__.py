@@ -16,6 +16,7 @@ from app.models.inventory import InventoryBalance, InventoryMovement, PutawayLin
 from app.models.master import (
     CrateType,
     Customer,
+    PriceDecision,
     Product,
     ProductBarcode,
     ProductCategory,
@@ -42,6 +43,7 @@ from app.models.sales import (
     SalesOrderLine,
     StockReservation,
 )
+from app.models.stock_moves import StockIssue, StockReceipt
 from app.models.stock_ops import (
     StockAdjustment,
     StockCount,
@@ -69,6 +71,8 @@ __all__ = [
     "StockCount",
     "StockCountLine",
     "StockTransfer",
+    "StockIssue",
+    "StockReceipt",
     "WastageRecord",
     "Batch",
     "InspectionResult",
@@ -89,6 +93,7 @@ __all__ = [
     "Customer",
     "IdempotencyRecord",
     "Permission",
+    "PriceDecision",
     "Product",
     "ProductBarcode",
     "ProductCategory",

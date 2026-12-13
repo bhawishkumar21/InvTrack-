@@ -216,8 +216,9 @@ def _rf(
     grade_id: uuid.UUID | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
+    supplier_id: uuid.UUID | None = None,
 ) -> reports.RF:
-    return reports.RF(q, warehouse_id, product_id, grade_id, date_from, date_to)
+    return reports.RF(q, warehouse_id, product_id, grade_id, date_from, date_to, supplier_id)
 
 
 RFilter = Annotated[reports.RF, Depends(_rf)]
@@ -225,8 +226,12 @@ Sort = Annotated[str | None, Query(max_length=40)]
 
 
 @router.get("/reports", response_model=list[ReportInfo], tags=[RP])
-def report_catalog(actor: ReportReader) -> list[ReportInfo]:
-    return reports.catalog()
+def report_catalog(
+    actor: ReportReader, suite: Literal["warehouse", "simple"] = "warehouse"
+) -> list[ReportInfo]:
+    """Reports of one suite (the original warehouse workflow by default; `simple` for the
+    simplified stock system) that the user may open."""
+    return reports.catalog(actor, suite)
 
 
 @router.get("/reports/{key}", response_model=ReportResult, tags=[RP])

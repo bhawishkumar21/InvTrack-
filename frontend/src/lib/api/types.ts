@@ -144,6 +144,8 @@ export interface Product extends Audited {
   image_height: number | null
   image_size_bytes: number | null
   image_updated_at: string | null
+  /** Phase 7: the configured preferred dealer (may be inactive), or null. */
+  preferred_supplier?: { id: UUID; code: string; name: string; is_active: boolean } | null
 }
 
 export interface ProductBarcode {
@@ -230,6 +232,15 @@ export interface ProductRef {
   name: string
   track_crates: boolean
   track_weight: boolean
+  /** Display unit; a "per crate" price on a counted product means per this unit. */
+  unit?: string
+}
+
+/** A recorded dealer price (supplier_prices row) as shown on purchase-order lines. */
+export interface LinePriceRef {
+  id: UUID
+  unit_price: string
+  recorded_at: ISODateTime
 }
 
 export interface QtyTotals {
@@ -256,6 +267,13 @@ export interface POLine {
   over_received_crates: number | null
   over_received_kg: string | null
   notes: string | null
+  /** Phase 7: the recorded dealer price this line was based on. */
+  reference_price_id?: UUID | null
+  /** Phase 7, null without dealer-price access. */
+  reference_price?: LinePriceRef | null
+  latest_dealer_price?: LinePriceRef | null
+  /** unit_price minus the dealer's latest recorded price. */
+  difference_from_latest?: string | null
 }
 
 export interface GRNBrief {
@@ -1668,6 +1686,41 @@ export interface StockDashboard {
   pending_po_count: number
   pending_purchase_orders: PendingPurchaseOrder[]
   recent_activity: StockActivity[]
+  /** Phase 5: open low-stock alerts and the latest receipts / issues. */
+  active_alert_count: number
+  recent_stock_in: RecentStockDoc[]
+  recent_stock_out: RecentStockDoc[]
+  /** Phase 6 KPIs: stock is a snapshot over all products holding stock. */
+  on_hand_quantity: number
+  available_quantity: number
+  out_of_stock_count: number
+  active_batches: number
+  /** Null without analytics access. */
+  stock_value: string | null
+  unpriced_quantity: number
+  /** Flows over the last `period_days` days, from `period_from`. */
+  period_days: number
+  period_from: string | null
+  stock_in_quantity: number
+  stock_in_count: number
+  stock_out_quantity: number
+  stock_out_count: number
+  movement_count: number
+}
+
+/** A recent Stock In receipt or Stock Out issue (dashboard). */
+export interface RecentStockDoc {
+  id: UUID
+  number: string
+  performed_at: ISODateTime
+  product_id: UUID
+  product_name: string
+  sku: string
+  unit: string
+  quantity: number
+  /** Dealer name (Stock In) or the issue reason code (Stock Out). */
+  detail: string | null
+  actor_name: string | null
 }
 
 // ---------------------------------------------------------------- dealer prices (Phase 3)
@@ -1712,6 +1765,58 @@ export interface CurrentPrice {
   price_count: number
 }
 
+// ------------------------------------------------------------------ price warning (Phase 7)
+
+export type PriceReviewStatus = 'OK' | 'INCREASE_PENDING' | 'INCREASE_REJECTED' | 'NO_PRICE'
+
+export interface PriceRef {
+  id: UUID
+  unit_price: string
+  recorded_at: ISODateTime
+}
+
+export interface PriceDecision {
+  id: UUID
+  supplier_price_id: UUID
+  baseline_price_id: UUID
+  supplier: PriceDealer
+  product: PriceProduct
+  baseline_price: string
+  new_price: string
+  decision: 'ACCEPTED' | 'REJECTED'
+  note: string | null
+  decided_by_name: string | null
+  decided_at: ISODateTime
+}
+
+export interface PriceAlternative {
+  supplier: PriceDealer
+  latest: PriceRef
+  /** latest minus the reviewed dealer's latest price (negative = cheaper). */
+  difference: string | null
+  is_lowest: boolean
+  review_status: PriceReviewStatus
+}
+
+/** GET /supplier-prices/review: a dealer's latest price against its last accepted price. */
+export interface PriceReview {
+  product: PriceProduct
+  /** Counted products only: weighed products never get a pre-filled dealer price. */
+  prefill_allowed: boolean
+  preferred_dealer: PriceDealer | null
+  dealer: PriceDealer | null
+  dealer_source: 'REQUESTED' | 'PREFERRED' | 'CHEAPEST' | null
+  status: PriceReviewStatus
+  latest: PriceRef | null
+  baseline: PriceRef | null
+  event: PriceRef | null
+  increase: string | null
+  increase_percent: string | null
+  decision: PriceDecision | null
+  can_decide: boolean
+  alternatives: PriceAlternative[]
+}
+
 // ------------------------------------------------------------------ product lookup (Phase 4)
 
 /** GET /stock/lookup: the product a scanned or typed code belongs to. */
@@ -1729,4 +1834,297 @@ export interface ProductStock {
   product_id: string
   current_stock: number
   available_for_operations: boolean
+}
+
+// ------------------------------------------------------------- Stock In / Out (Phase 5)
+// Mirrors backend/app/schemas/stock.py. Quantities are whole numbers; money is a decimal string.
+
+export interface BriefRef {
+  id: UUID
+  code: string
+  name: string
+}
+
+export interface StockProductRef {
+  id: UUID
+  sku: string
+  name: string
+  unit: string
+}
+
+export interface StockReceipt {
+  id: UUID
+  receipt_number: string
+  batch_id: UUID
+  batch_code: string
+  product: StockProductRef
+  supplier: BriefRef
+  warehouse: BriefRef
+  location_code: string
+  purchase_order: BriefRef | null
+  quantity: number
+  unit_cost: string
+  total_cost: string
+  received_date: string
+  lot_number: string | null
+  manufacturing_date: string | null
+  expiry_date: string | null
+  reference: string | null
+  notes: string | null
+  batch_remaining: number
+  performed_by_name: string | null
+  performed_at: ISODateTime
+}
+
+export type IssueReason = 'GENERAL' | 'INTERNAL_USE' | 'DAMAGED' | 'EXPIRED' | 'OTHER'
+
+/** Quantity taken (or to be taken) from one batch at one bin. */
+export interface IssueSlice {
+  batch_id: UUID
+  batch_code: string
+  location_code: string
+  received_date: string
+  expiry_date: string | null
+  is_expired: boolean
+  unit_cost: string | null
+  available_before: number
+  quantity: number
+  remaining_after: number
+}
+
+export interface IssuePreview {
+  product: StockProductRef
+  warehouse: BriefRef
+  requested: number
+  available: number
+  sufficient: boolean
+  slices: IssueSlice[]
+  uses_expired_stock: boolean
+}
+
+export interface StockIssue {
+  id: UUID
+  issue_number: string
+  product: StockProductRef
+  warehouse: BriefRef
+  quantity: number
+  reason: IssueReason
+  reference: string | null
+  notes: string | null
+  lines: IssueSlice[]
+  performed_by_name: string | null
+  performed_at: ISODateTime
+}
+
+/** A row of the stock ledger, with its document. */
+export interface StockMovement {
+  id: UUID
+  occurred_at: ISODateTime
+  movement_type: string
+  product: StockProductRef
+  batch_id: UUID
+  batch_code: string
+  warehouse_code: string
+  location_code: string
+  /** Signed: positive = stock added, negative = stock removed. */
+  quantity: number
+  balance_after: number
+  unit_cost: string | null
+  reference_type: string
+  reference_id: UUID
+  document_number: string | null
+  reason: IssueReason | null
+  document_reference: string | null
+  notes: string | null
+  actor_id: UUID
+  actor_name: string | null
+}
+
+export interface StockBatch {
+  id: UUID
+  batch_code: string
+  product: StockProductRef
+  supplier: BriefRef
+  warehouse: BriefRef
+  received_date: string
+  received_at: ISODateTime
+  unit_cost: string | null
+  lot_number: string | null
+  manufacturing_date: string | null
+  expiry_date: string | null
+  is_expired: boolean
+  received_quantity: number
+  issued_quantity: number
+  remaining: number
+  unavailable: number
+  receipt_id: UUID | null
+  receipt_number: string | null
+  purchase_order: BriefRef | null
+  /** 1 = issued next. Null when the batch has nothing left to issue. */
+  fifo_rank: number | null
+}
+
+export interface StockBatchDetail extends StockBatch {
+  movements: StockMovement[]
+}
+
+export interface ActorRef {
+  id: UUID
+  name: string
+}
+
+export interface ReceivablePOLine {
+  po_id: UUID
+  po_number: string
+  status: string
+  order_date: string
+  supplier: BriefRef
+  warehouse: BriefRef
+  po_item_id: UUID
+  ordered: number | null
+  unit_price: string | null
+  received_by_stock_in: number
+}
+
+// ------------------------------------------------------------- low-stock alerts (Phase 5)
+
+export interface LowStockAlert {
+  id: UUID
+  status: 'ACTIVE' | 'ACKNOWLEDGED' | 'RESOLVED' | 'DISMISSED'
+  severity: string
+  title: string
+  description: string
+  product: StockProductRef
+  product_active: boolean
+  current_stock: number
+  min_stock_level: number
+  reorder_qty: number
+  available_at_alert: number | null
+  generated_at: ISODateTime
+  last_checked_at: ISODateTime
+  resolved_at: ISODateTime | null
+  resolution: string | null
+  resolution_note: string | null
+}
+
+export interface AlertRefresh {
+  raised: number
+  updated: number
+  resolved: number
+  active: number
+}
+
+export interface ReorderSuggestion {
+  product: StockProductRef
+  current_stock: number
+  min_stock_level: number
+  suggested_qty: number
+  shortfall: number
+  preferred_dealer: BriefRef | null
+  preferred_price: string | null
+  last_purchase_cost: string | null
+  last_purchase_date: string | null
+  last_dealer: BriefRef | null
+  open_po_count: number
+  alert_id: UUID | null
+  /** suggested_qty x preferred_price; null without a current dealer price. */
+  estimated_amount: string | null
+  price_status: 'PRICED' | 'NO_PRICE' | 'HIDDEN'
+  /** Phase 7: PREFERRED = the product's configured dealer; CHEAPEST = fallback. */
+  dealer_source?: 'PREFERRED' | 'CHEAPEST' | null
+  configured_dealer?: BriefRef | null
+  configured_dealer_active?: boolean | null
+  /** The recorded price row behind preferred_price. */
+  price_id?: UUID | null
+  review_status?: PriceReviewStatus | null
+  baseline_price?: string | null
+  price_increase?: string | null
+  /** False for weighed products: never pre-fill their dealer price. */
+  prefill_price_allowed?: boolean
+}
+
+// ------------------------------------------------------------------ simplified analytics (Phase 6)
+
+export type TrendGranularity = 'day' | 'week' | 'month'
+
+export interface MovementTrendPoint {
+  period_start: string
+  stock_in: number
+  stock_out: number
+  /** Movements of the earlier warehouse workflow, never counted as Stock In / Out. */
+  other_in: number
+  other_out: number
+  net: number
+  receipts: number
+  issues: number
+}
+
+export interface ProductMovement {
+  product_id: UUID
+  sku: string
+  name: string
+  unit: string
+  stock_in: number
+  stock_out: number
+  net: number
+}
+
+export interface MovementTrends {
+  generated_at: string
+  date_from: string
+  date_to: string
+  granularity: TrendGranularity
+  points: MovementTrendPoint[]
+  totals: MovementTrendPoint
+  by_product: ProductMovement[]
+  has_other_movements: boolean
+}
+
+export type StockStatus = 'OK' | 'LOW' | 'OUT' | 'NO_MINIMUM'
+
+export interface ProductStockRow {
+  product_id: UUID
+  sku: string
+  name: string
+  unit: string
+  on_hand: number
+  available: number
+  batches: number
+  value: string | null
+  min_stock_level: number
+  status: StockStatus
+  is_active: boolean
+}
+
+export interface AgingBand {
+  band: string
+  quantity: number
+  batches: number
+  value: string | null
+}
+
+export interface StockValuation {
+  visible: boolean
+  basis: string
+  value: string | null
+  on_hand: number
+  priced_quantity: number
+  unpriced_quantity: number
+  unpriced_batches: number
+  coverage_pct: string | null
+  complete: boolean
+  warning: string | null
+}
+
+export interface StockInventoryAnalytics {
+  generated_at: string
+  business_date: string
+  on_hand: number
+  available: number
+  active_batches: number
+  products_in_stock: number
+  by_product: ProductStockRow[]
+  aging: AgingBand[]
+  valuation: StockValuation
+  status_counts: { ok: number; low: number; out: number; no_minimum: number }
 }

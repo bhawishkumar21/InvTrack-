@@ -149,7 +149,8 @@ class ExpiryRow(BaseModel):
     batch_id: uuid.UUID
     batch_code: str
     product: ProductRef
-    grade: GradeRef
+    #: None for batches received through simplified Stock In (no grading).
+    grade: GradeRef | None = None
     warehouse: Ref
     expiry_class: ExpiryClass
     basis: Literal["BEST_BEFORE", "ESTIMATED_EXPIRY", "NONE"]

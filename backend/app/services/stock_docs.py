@@ -29,7 +29,7 @@ def batch_brief(b: Batch) -> BatchBrief:
         id=b.id,
         batch_code=b.batch_code,
         product=ProductRef.model_validate(b.product),
-        grade=GradeRef.model_validate(b.grade),
+        grade=GradeRef.model_validate(b.grade) if b.grade else None,
         is_quarantine=b.is_quarantine,
         estimated_expiry_date=b.estimated_expiry_date,
         tracks_crates=b.initial_crates is not None,

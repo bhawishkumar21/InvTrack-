@@ -18,8 +18,9 @@ from app.models.master import (
     ProductGrade,
     ShelfLifeRule,
     Supplier,
+    SupplierPrice,
 )
-from app.services import audit, crud, product_barcodes
+from app.services import audit, crud, low_stock, product_barcodes
 from app.services.audit import AuditAction
 from app.services.errors import NotFound, Unprocessable
 from app.services.idempotency import WriteContext
@@ -110,6 +111,40 @@ def _validate_product(db: Session, data: dict[str, Any], existing: Product | Non
         raise Unprocessable(
             "Track at least one unit: crates and/or kilograms.", field="track_crates"
         )
+    _validate_preferred_dealer(db, data, existing)
+
+
+def _validate_preferred_dealer(db: Session, data: dict[str, Any], existing: Product | None) -> None:
+    """Phase 7: the preferred dealer must be an active dealer with at least one recorded price
+    for this product (without one there is nothing to compare or pre-fill). Clearing it (null) is
+    always allowed; keeping the current value is not re-checked, so a dealer deactivated later
+    does not block unrelated product edits."""
+    if "preferred_supplier_id" not in data:
+        return
+    wanted = data["preferred_supplier_id"]
+    if wanted is None or (existing is not None and existing.preferred_supplier_id == wanted):
+        return
+    dealer = db.get(Supplier, wanted)
+    if dealer is None:
+        raise Unprocessable("Dealer does not exist.", field="preferred_supplier_id")
+    if not dealer.is_active:
+        raise Unprocessable(
+            f"{dealer.name} is inactive. Choose an active dealer.", field="preferred_supplier_id"
+        )
+    if (
+        existing is None
+        or db.scalar(
+            select(SupplierPrice.id)
+            .where(SupplierPrice.supplier_id == wanted, SupplierPrice.product_id == existing.id)
+            .limit(1)
+        )
+        is None
+    ):
+        raise Unprocessable(
+            f"Record {dealer.name}'s price for this product first, then choose it as the "
+            "preferred dealer.",
+            field="preferred_supplier_id",
+        )
 
 
 def _validate_shelf_life(db: Session, data: dict[str, Any], existing: ShelfLifeRule | None) -> None:
@@ -178,7 +213,9 @@ class ProductResource(Resource[Product]):
             self.validate(w.db, data, None)
         product = Product(**data)
         if not wanted:
-            return crud.create_entity(w, product, self.entity_type)  # type: ignore[no-any-return]
+            created: Product = crud.create_entity(w, product, self.entity_type)
+            low_stock.sync(w.db, [created.id])  # a minimum above 0 with no stock alerts at once
+            return created
         product.created_by = product.updated_by = w.actor.id
         w.db.add(product)
         w.db.flush()
@@ -189,6 +226,7 @@ class ProductResource(Resource[Product]):
             actor_id=w.actor.id, meta=w.meta,
             after=audit.snapshot(product) | {"barcodes": product_barcodes.active_codes(product)},
         )  # fmt: skip
+        low_stock.sync(w.db, [product.id])
         return product
 
     def update(self, w: WriteContext, entity_id: uuid.UUID, body: Any) -> Product:
@@ -207,16 +245,22 @@ class ProductResource(Resource[Product]):
             field = "barcode"  # the older single-barcode field
             wanted = product_barcodes.legacy_update(entity, changes.pop("barcode"))
         if wanted is None:
-            return crud.update_entity(w, entity, self.entity_type, changes, body.version)  # type: ignore[no-any-return]
-        crud.check_version(entity, body.version)
-        before = {"barcode": entity.barcode, "barcodes": product_barcodes.active_codes(entity)}
-        product_barcodes.set_barcodes(w, entity, wanted, field=field)
-        # The barcode columns are already updated: put the old values back into the "before".
-        after = {"barcodes": product_barcodes.active_codes(entity)}
-        return crud.update_entity(  # type: ignore[no-any-return]
-            w, entity, self.entity_type, changes, body.version,
-            extra_before=before, extra_after=after,
-        )  # fmt: skip
+            updated: Product = crud.update_entity(
+                w, entity, self.entity_type, changes, body.version
+            )
+        else:
+            crud.check_version(entity, body.version)
+            before = {"barcode": entity.barcode, "barcodes": product_barcodes.active_codes(entity)}
+            product_barcodes.set_barcodes(w, entity, wanted, field=field)
+            # The barcode columns are already updated: put the old values back into the "before".
+            after = {"barcodes": product_barcodes.active_codes(entity)}
+            updated = crud.update_entity(
+                w, entity, self.entity_type, changes, body.version,
+                extra_before=before, extra_after=after,
+            )  # fmt: skip
+        # The minimum stock level or the active flag may have changed: re-check its alert.
+        low_stock.sync(w.db, [updated.id])
+        return updated
 
 
 products: ProductResource = ProductResource(

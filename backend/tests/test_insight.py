@@ -352,8 +352,10 @@ def test_alert_visibility_is_warehouse_scoped(
 ) -> None:
     evaluate(client, e.people["manager"])
     assert alerts(client, e.people["staff"])  # warehouse 1
-    assert alerts(client, e.people["staff2"]) == []  # warehouse 2 has no alerts
-    some = alerts(client, e.people["staff"])[0]
+    # Warehouse 2 has no warehouse alerts. (Product-level alerts, warehouse = None, such as the
+    # simplified product-wide low-stock alert, are shown to every warehouse; see Phase 6.)
+    assert [a for a in alerts(client, e.people["staff2"]) if a["warehouse"]] == []
+    some = next(a for a in alerts(client, e.people["staff"]) if a["warehouse"])
     assert client.get(f"{API}/alerts/{some['id']}", headers=e.people["staff2"]).status_code == 404
 
 
@@ -383,7 +385,7 @@ def test_threshold_configuration(
     )  # same scope twice
     evaluate(client, e.people["manager"])
     lows = [a for a in alerts(client, e.people["manager"]) if a["alert_type"] == "LOW_STOCK"]
-    w1 = [a for a in lows if a["warehouse"]["id"] == str(e.world.warehouse.id)]
+    w1 = [a for a in lows if a["warehouse"] and a["warehouse"]["id"] == str(e.world.warehouse.id)]
     assert (
         len(w1) == 1 and w1[0]["details"]["available_kg"] == "280.000"
     )  # 320 saleable − 40 reserved

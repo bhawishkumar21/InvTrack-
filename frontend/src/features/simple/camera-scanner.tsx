@@ -93,7 +93,7 @@ function useCameraScanner(onCode: (code: string, format: string) => Promise<'sto
       // Load the readers while the camera starts.
       const readers = Promise.all([loadDetector(), loadNativeDetector()])
       readers.catch(() => {}) // handled below
-      const video = videoRef.current
+      let video: HTMLVideoElement | null = null
       let autofocus: string[] = []
       let limited = false
       let mirrored = false
@@ -102,7 +102,16 @@ function useCameraScanner(onCode: (code: string, format: string) => Promise<'sto
         const stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints(wanted), audio: false })
         if (abort.signal.aborted) return stopStream(stream)
         streamRef.current = stream
-        if (!video) return stop()
+        // Read the preview element only now: in a dialog it is mounted a moment AFTER the
+        // effect that starts the camera runs (portal), so reading it earlier found nothing and
+        // the camera stopped again while the dialog kept saying "Starting camera…".
+        video = videoRef.current
+        if (!video) {
+          stop()
+          log('camera preview element missing')
+          setCamera({ state: 'problem', problem: 'failed', detail: 'The camera preview was not ready. Press “Try again”.' })
+          return
+        }
         const track = stream.getVideoTracks()[0]
         autofocus = await enableAutofocus(track)
         video.srcObject = stream

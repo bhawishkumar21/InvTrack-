@@ -1,4 +1,4 @@
-import { KeyRound, Moon, Sun, Users } from 'lucide-react'
+import { KeyRound, Moon, Sun, Users, Warehouse } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router'
 
@@ -69,6 +69,21 @@ export function SettingsPage() {
               <Button asChild variant="outline">
                 <Link to="/settings/users">
                   <Users /> Manage users
+                </Link>
+              </Button>
+            </CardContent>
+          </Card>
+        ) : null}
+        {can('warehouses.read') ? (
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Warehouses</CardTitle>
+              <CardDescription>Where stock is kept. Stock In and Stock Out need at least one active warehouse that the user has access to.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Button asChild variant="outline">
+                <Link to="/settings/warehouses">
+                  <Warehouse /> {can('warehouses.manage') ? 'Manage warehouses' : 'View warehouses'}
                 </Link>
               </Button>
             </CardContent>

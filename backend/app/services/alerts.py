@@ -10,7 +10,7 @@ Status changes and rule changes are audit logged; alert history is kept in alert
 import uuid
 from typing import Any
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -50,9 +50,16 @@ SEVERITY_ORDER = ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
 
 
 def _scope[S: Select[*tuple[Any, ...]]](stmt: S, actor: Actor) -> S:
+    """Warehouse alerts of the user's warehouses, plus product-level alerts without a warehouse
+    (the simplified system's low-stock alerts, which apply to the product as a whole)."""
     if actor.all_warehouses:
         return stmt
-    return stmt.where(Alert.warehouse_id.in_(set(actor.warehouse_ids) or {uuid.UUID(int=0)}))
+    return stmt.where(
+        or_(
+            Alert.warehouse_id.is_(None),
+            Alert.warehouse_id.in_(set(actor.warehouse_ids) or {uuid.UUID(int=0)}),
+        )
+    )
 
 
 def get_alert(db: Session, actor: Actor, alert_id: uuid.UUID, *, lock: bool = False) -> Alert:

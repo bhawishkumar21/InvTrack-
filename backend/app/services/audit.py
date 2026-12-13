@@ -29,6 +29,9 @@ class AuditAction(StrEnum):
     SUBMIT = "SUBMIT"
     APPROVE = "APPROVE"
     REJECT = "REJECT"
+    #: Phase 7: a purchase order line priced above the last accepted dealer price after the
+    #: increase was rejected (explicitly confirmed by the user).
+    PRICE_OVERRIDE = "PRICE_OVERRIDE"
     REOPEN = "REOPEN"
     CANCEL = "CANCEL"
     VERIFY = "VERIFY"
@@ -53,6 +56,8 @@ class AuditAction(StrEnum):
     # Alerts (Phase 6)
     ACKNOWLEDGE = "ACKNOWLEDGE"
     DISMISS = "DISMISS"
+    # Simplified stock system, Phase 5 (Stock In uses RECEIVE)
+    ISSUE = "ISSUE"
 
 
 # Never written to the audit log, whatever the entity.

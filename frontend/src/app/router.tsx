@@ -25,6 +25,11 @@ const ProductDetailPage = page(() => import('@/features/simple/products'), 'Prod
 const ScanPage = page(() => import('@/features/simple/scan'), 'ScanPage')
 const DealersPage = page(() => import('@/features/simple/dealers'), 'DealersPage')
 const DealerDetailPage = page(() => import('@/features/simple/dealers'), 'DealerDetailPage')
+const StockPage = page(() => import('@/features/simple/stock'), 'StockPage')
+const AlertsPage = page(() => import('@/features/simple/alerts'), 'AlertsPage')
+const ReportsPage = page(() => import('@/features/simple/reports'), 'ReportsPage')
+const ReportViewPage = page(() => import('@/features/simple/reports'), 'ReportViewPage')
+const WarehousesPage = page(() => import('@/features/master/pages'), 'WarehousesPage')
 const SettingsPage = page(() => import('@/features/simple/settings'), 'SettingsPage')
 const UsersPage = page(() => import('@/features/admin/users'), 'UsersPage')
 const POList = page(() => import('@/features/procurement/po-list'), 'PurchaseOrderListPage')
@@ -47,7 +52,7 @@ const appRoutes: RouteObject[] = [
   { index: true, element: <DashboardPage /> },
   { path: 'scan', element: section('/scan', <ScanPage />) },
   { path: 'products', children: [{ index: true, element: section('/products', <ProductsPage />) }, { path: ':id', element: <ProductDetailPage /> }] },
-  { path: 'stock', element: section('/stock', null) },
+  { path: 'stock', element: section('/stock', <StockPage />) },
   { path: 'dealers', children: [{ index: true, element: section('/dealers', <DealersPage />) }, { path: ':id', element: <DealerDetailPage /> }] },
   {
     path: 'purchase-orders',
@@ -59,11 +64,13 @@ const appRoutes: RouteObject[] = [
       { path: ':id/edit', element: <POForm /> },
     ],
   },
-  { path: 'alerts', element: section('/alerts', null) },
-  { path: 'settings', children: [{ index: true, element: <SettingsPage /> }, { path: 'users', element: <UsersPage /> }] },
+  { path: 'alerts', element: section('/alerts', <AlertsPage />) },
+  { path: 'reports', children: [{ index: true, element: section('/reports', <ReportsPage />) }, { path: ':key', element: section('/reports', <ReportViewPage />) }] },
+  { path: 'settings', children: [{ index: true, element: <SettingsPage /> }, { path: 'users', element: <UsersPage /> }, { path: 'warehouses', element: <WarehousesPage /> }] },
   // Old addresses of screens that moved.
   { path: 'suppliers', element: <Navigate to="/dealers" replace /> },
   { path: 'users', element: <Navigate to="/settings/users" replace /> },
+  { path: 'warehouses', element: <Navigate to="/settings/warehouses" replace /> },
   { path: '*', element: <NotFoundPage /> },
 ]
 

@@ -87,12 +87,22 @@ class WriteContext:
             self.db.commit()
         except IntegrityError as exc:
             self.db.rollback()
-            name = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
-            if name == "uq_idempotency_records_idempotency_key":
+            name = getattr(getattr(exc.orig, "diag", None), "constraint_name", None) or ""
+            # The idempotency record itself, or a document that stores the request's key as
+            # UNIQUE (e.g. uq_stock_issues_idempotency_key): an identical request won the race.
+            if name.endswith("_idempotency_key"):
                 replay = self._replay()
                 if replay is not None:
                     return replay
             raise from_integrity_error(exc) from exc
+        except Conflict:
+            self.db.rollback()
+            # An identical request (same key) may have committed while this one waited (e.g. on
+            # a lock) and then found the work already done: answer with that request's result.
+            replay = self._replay()
+            if replay is not None:
+                return replay
+            raise
         except Exception:
             self.db.rollback()
             raise

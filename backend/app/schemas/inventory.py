@@ -53,7 +53,8 @@ class BatchListItem(BaseModel):
     status: BatchStatus
     is_quarantine: bool
     product: ProductRef
-    grade: GradeRef
+    #: None for batches received through simplified Stock In (no grading).
+    grade: GradeRef | None = None
     supplier: Ref
     warehouse: Ref
     grn_number: str
@@ -67,7 +68,8 @@ class BalanceRow(BaseModel):
     batch_id: uuid.UUID
     batch_code: str
     product: ProductRef
-    grade: GradeRef
+    #: None for batches received through simplified Stock In (no grading).
+    grade: GradeRef | None = None
     warehouse: Ref
     location: LocationRef
     is_quarantine: bool
@@ -96,6 +98,9 @@ MovementType = Literal[
     "RECONCILIATION_DECREASE",
     "WASTAGE",
     "DISPATCH",
+    # Simplified Stock In / Stock Out (migration 0009, written from Phase 5).
+    "STOCK_IN",
+    "STOCK_OUT",
 ]
 
 
@@ -194,7 +199,8 @@ class BatchLookup(BaseModel):
     id: uuid.UUID
     batch_code: str
     product: ProductRef
-    grade: GradeRef
+    #: None for batches received through simplified Stock In (no grading).
+    grade: GradeRef | None = None
     warehouse: Ref
     status: BatchStatus
     is_quarantine: bool

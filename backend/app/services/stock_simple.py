@@ -9,9 +9,9 @@ How stock is represented (no separate stock tables; the existing ledger is reuse
 - Every change is an append-only row in `inventory_movements` (STOCK_IN / STOCK_OUT, plus any
   older workflow movement types).
 
-Phase 2 provides the read-only dashboard and Phase 4 the product lookup used by scanning;
-stock in/out (FIFO) and reordering follow in later phases and reuse `services.inventory._post`
-for locking, non-negative checks and duplicates.
+Phase 2 provides the read-only dashboard and Phase 4 the product lookup used by scanning.
+Phase 5 adds Stock In / Stock Out with FIFO issuing (services/stock_moves, posting through
+`services.inventory`) and low-stock alerts / reorder suggestions (services/low_stock).
 """
 
 import uuid
@@ -20,6 +20,7 @@ from typing import Literal
 from sqlalchemy import ColumnElement, func, select, true
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
+from app.core.permissions import P
 from app.models.identity import User
 from app.models.inventory import InventoryBalance, InventoryMovement
 from app.models.master import Product, Supplier
@@ -31,10 +32,11 @@ from app.schemas.stock import (
     PendingPurchaseOrder,
     ProductLookup,
     ProductStock,
+    RecentStockDoc,
     StockActivity,
     StockDashboard,
 )
-from app.services import product_barcodes
+from app.services import low_stock, product_barcodes, stock_insight, stock_moves
 from app.services.context import Actor
 from app.services.errors import NotFound, Unprocessable
 
@@ -175,7 +177,44 @@ def dashboard(db: Session, actor: Actor) -> StockDashboard:
         for mv, p, batch_code, actor_name in db.execute(mv_stmt.limit(RECENT_ACTIVITY_LIMIT))
     ]
 
+    # Phase 5: open low-stock alerts and the latest Stock In / Stock Out documents.
+    recent_in = [
+        RecentStockDoc(
+            id=r.id, number=r.receipt_number, performed_at=r.performed_at, product_id=p.id,
+            product_name=p.name, sku=p.sku, unit=p.unit, quantity=r.quantity,
+            detail=dealer_name, actor_name=actor_name,
+        )
+        for r, p, dealer_name, actor_name in stock_moves.recent_receipts(db, actor, LIST_LIMIT)
+    ]  # fmt: skip
+    recent_out = [
+        RecentStockDoc(
+            id=i.id, number=i.issue_number, performed_at=i.performed_at, product_id=p.id,
+            product_name=p.name, sku=p.sku, unit=p.unit, quantity=i.quantity,
+            detail=i.reason, actor_name=actor_name,
+        )
+        for i, p, actor_name in stock_moves.recent_issues(db, actor, LIST_LIMIT)
+    ]  # fmt: skip
+
+    # Phase 6 KPIs: one stock definition shared with analytics, reports and alerts.
+    totals = stock_insight.stock_totals(db, actor)
+    period = stock_insight.window(None, None)
+    flows = stock_insight.flow_totals(db, actor, period)
+    show_value = actor.has(P.ANALYTICS)
+
     return StockDashboard(
+        on_hand_quantity=totals.on_hand,
+        available_quantity=totals.available,
+        out_of_stock_count=sum(1 for p in products if available.get(p.id, 0) <= 0),
+        active_batches=totals.active_batches,
+        stock_value=totals.value if show_value else None,
+        unpriced_quantity=totals.unpriced_quantity,
+        period_days=stock_insight.DEFAULT_DAYS,
+        period_from=period.date_from,
+        stock_in_quantity=flows.stock_in_quantity,
+        stock_in_count=flows.stock_in_count,
+        stock_out_quantity=flows.stock_out_quantity,
+        stock_out_count=flows.stock_out_count,
+        movement_count=flows.movement_count,
         total_products=len(products),
         total_stock_quantity=sum(available.get(p.id, 0) for p in products),
         low_stock_count=len(low),
@@ -183,6 +222,9 @@ def dashboard(db: Session, actor: Actor) -> StockDashboard:
         pending_po_count=pending_count,
         pending_purchase_orders=pending,
         recent_activity=activity,
+        active_alert_count=low_stock.active_count(db),
+        recent_stock_in=recent_in,
+        recent_stock_out=recent_out,
     )
 
 

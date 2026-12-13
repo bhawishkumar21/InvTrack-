@@ -19,6 +19,7 @@ import type { POLine, PurchaseOrder } from '@/lib/api/types'
 import { formatBusinessDate, formatDateTime } from '@/lib/format'
 import { toastError } from '@/lib/forms'
 import { formatCrates, formatKg } from '@/lib/qty'
+import { isCounted } from '@/lib/stock'
 import { cn } from '@/lib/utils'
 
 import { ReceivedProgress } from './po-list'
@@ -193,7 +194,18 @@ export function PurchaseOrderDetailPage() {
                     <TableCell><UnitCell kind="crates" ordered={l.ordered_crates} received={l.received_crates} remaining={l.remaining_crates} over={l.over_received_crates} /></TableCell>
                     {kgOrdered ? <TableCell><UnitCell kind="kg" ordered={l.ordered_kg} received={l.received_kg} remaining={l.remaining_kg} over={l.over_received_kg} /></TableCell> : null}
                     <TableCell className="tabular hidden text-right text-sm lg:table-cell">
-                      {l.unit_price ? <>PKR {l.unit_price}<span className="text-xs text-muted-foreground"> /{l.price_unit === 'KG' ? 'kg' : 'crate'}</span><div className="text-xs text-muted-foreground">= {l.line_value}</div></> : '—'}
+                      {l.unit_price ? <>PKR {l.unit_price}<span className="text-xs text-muted-foreground"> /{l.price_unit === 'KG' ? 'kg' : isCounted(l.product) ? (l.product.unit ?? 'unit') : 'crate'}</span><div className="text-xs text-muted-foreground">= {l.line_value}</div></> : '—'}
+                      {l.reference_price ? <div className="text-xs text-muted-foreground">Based on PKR {l.reference_price.unit_price} ({formatDateTime(l.reference_price.recorded_at)})</div> : null}
+                      {l.latest_dealer_price ? (
+                        <div className="text-xs text-muted-foreground">
+                          Latest recorded PKR {l.latest_dealer_price.unit_price}
+                          {l.difference_from_latest !== null && l.difference_from_latest !== undefined ? (
+                            <span data-testid={`detail-diff-${l.line_no}`} className={cn('ml-1 font-medium', Number(l.difference_from_latest) > 0 ? 'text-red-600 dark:text-red-400' : Number(l.difference_from_latest) < 0 ? 'text-emerald-700 dark:text-emerald-400' : '')}>
+                              ({Number(l.difference_from_latest) > 0 ? '+' : ''}{l.difference_from_latest})
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </TableCell>
                   </TableRow>
                 ))}

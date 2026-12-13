@@ -741,3 +741,136 @@ def dispatch(
         consume_reserved=from_reserved,
         sales_order_id=sales_order_id,
     )
+
+
+# --------------------------------------------------------------------------------------
+# Simplified stock system, Phase 5: Stock In (new batch) and FIFO Stock Out
+# --------------------------------------------------------------------------------------
+#
+# Quantities are whole numbers in the product's unit, kept in the ledger's integer column
+# (`crates`); kg stays 0. Callers hold the product's stock lock (services/stock_moves), so
+# Stock In / Stock Out of one product are serialized; every posting additionally takes the
+# usual batch -> balance locks, so they are also safe against any other stock operation.
+
+
+def stock_in(
+    w: WriteContext,
+    *,
+    batch_id: uuid.UUID,
+    location_id: uuid.UUID,
+    quantity: int,
+    receipt_id: uuid.UUID,
+    notes: str | None,
+) -> Posted:
+    """First stock of a batch created by Stock In: one STOCK_IN ledger row."""
+    if quantity <= 0:
+        raise ValueError("stock in needs a positive quantity")  # programming error
+    db = w.db
+    batch = lock_batch(db, batch_id)
+    loc = _location(db, location_id)
+    validate_destination(db, batch, loc)
+    return _post(
+        w,
+        batch=batch,
+        loc=loc,
+        movement_type="STOCK_IN",
+        crates_delta=quantity,
+        kg_delta=ZERO,
+        reference_type="stock_receipt",
+        reference_id=receipt_id,
+        dedupe_key=f"stock_receipt:{receipt_id}",
+        notes=notes,
+    )
+
+
+@dataclass(frozen=True)
+class FifoSlot:
+    """Issuable stock of one batch at one bin, in FIFO order (unlocked read)."""
+
+    batch_id: uuid.UUID
+    location_id: uuid.UUID
+    free: int
+
+
+def fifo_slots(db: Session, *, product_id: uuid.UUID, warehouse_id: uuid.UUID) -> list[FifoSlot]:
+    """The product's issuable stock in one warehouse, oldest first.
+
+    FIFO priority = the batch's received date, then its receiving time, creation time and id
+    (deterministic for batches received on the same day); within a batch, bins by code.
+    Only saleable stock counts: quarantined stock is never issued and stock reserved for sales
+    orders stays with its order. Expired stock is NOT skipped: the policy is FIFO, not FEFO
+    (the preview warns about expired batches instead).
+    """
+    free = InventoryBalance.crates - InventoryBalance.reserved_crates
+    rows = db.execute(
+        select(InventoryBalance.batch_id, InventoryBalance.location_id, free)
+        .join(Batch, Batch.id == InventoryBalance.batch_id)
+        .join(WarehouseLocation, WarehouseLocation.id == InventoryBalance.location_id)
+        .where(
+            InventoryBalance.product_id == product_id,
+            InventoryBalance.warehouse_id == warehouse_id,
+            InventoryBalance.is_quarantine.is_(False),
+            free > 0,
+        )
+        .order_by(
+            Batch.received_date,
+            Batch.received_at,
+            Batch.created_at,
+            # Receipt numbers are sequential: keeps creation order even within one transaction.
+            Batch.batch_code,
+            Batch.id,
+            WarehouseLocation.full_code,
+        )
+    ).all()
+    return [FifoSlot(b, loc, int(f)) for b, loc, f in rows]
+
+
+def issue_fifo(
+    w: WriteContext,
+    *,
+    product_id: uuid.UUID,
+    warehouse_id: uuid.UUID,
+    quantity: int,
+    issue_id: uuid.UUID,
+    notes: str | None,
+) -> list[Posted]:
+    """Stock Out: take `quantity` from the oldest batches first (one STOCK_OUT row per batch and
+    bin used). All or nothing: if the stock is not there, nothing is posted (the caller's
+    transaction rolls back). Each balance is re-read under its lock before it is drawn down, so
+    concurrent operations can never issue the same stock twice or drive a balance negative."""
+    if quantity <= 0:
+        raise ValueError("stock out needs a positive quantity")  # programming error
+    db = w.db
+    remaining = quantity
+    posted: list[Posted] = []
+    for slot in fifo_slots(db, product_id=product_id, warehouse_id=warehouse_id):
+        if remaining == 0:
+            break
+        batch = lock_batch(db, slot.batch_id)
+        bal = _lock_existing_balance(db, slot.batch_id, slot.location_id)
+        take = min(remaining, bal.crates - bal.reserved_crates)
+        if take <= 0:
+            continue  # taken by another operation since it was read
+        posted.append(
+            _post(
+                w,
+                batch=batch,
+                loc=_location(db, slot.location_id),
+                movement_type="STOCK_OUT",
+                crates_delta=-take,
+                kg_delta=ZERO,
+                reference_type="stock_issue",
+                reference_id=issue_id,
+                # Compact (hex) ids: the key column holds 120 characters.
+                dedupe_key=f"stock_issue:{issue_id.hex}:{slot.batch_id.hex}:{slot.location_id.hex}",
+                notes=notes,
+            )
+        )
+        remaining -= take
+    if remaining:
+        raise Unprocessable(
+            f"Not enough stock: {quantity - remaining} available, {quantity} requested. "
+            "Nothing was issued.",
+            field="quantity",
+        )
+    return posted

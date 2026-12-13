@@ -38,6 +38,9 @@ class ProductRef(ORMModel):
     name: str
     track_crates: bool
     track_weight: bool
+    #: Display unit of counted products ("pcs", "box", ...); a price "per crate" on a counted
+    #: product's line means per this unit.
+    unit: str = "pcs"
 
 
 class GradeRef(ORMModel):
@@ -71,6 +74,12 @@ class POLineIn(_In):
     unit_price: Money | None = None
     price_unit: Literal["KG", "CRATE"] | None = None
     notes: OptText = None
+    #: Phase 7: the recorded dealer price this line's price is based on (same dealer and
+    #: product as the line; counted products only).
+    reference_price_id: uuid.UUID | None = None
+    #: Explicit confirmation to order above the last accepted price after the increase was
+    #: rejected. Audited. Never set automatically.
+    confirm_price_override: bool = False
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -108,6 +117,12 @@ class POUpdate(POWrite):
     version: Annotated[int, Field(ge=1)]
 
 
+class LinePriceRef(BaseModel):
+    id: uuid.UUID
+    unit_price: Decimal
+    recorded_at: datetime
+
+
 class POLineOut(BaseModel):
     id: uuid.UUID
     line_no: int
@@ -126,6 +141,13 @@ class POLineOut(BaseModel):
     over_received_crates: int | None
     over_received_kg: Decimal | None
     notes: str | None
+    #: Phase 7: id of the recorded dealer price this line was based on (kept when editing).
+    reference_price_id: uuid.UUID | None = None
+    #: Phase 7 (None without dealer-price access). The recorded price the line was based on, the
+    #: dealer's latest recorded price for the product, and unit_price minus that latest price.
+    reference_price: LinePriceRef | None = None
+    latest_dealer_price: LinePriceRef | None = None
+    difference_from_latest: Decimal | None = None
 
 
 class GRNBrief(BaseModel):

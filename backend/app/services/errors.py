@@ -75,6 +75,10 @@ _CONSTRAINT_MESSAGES: dict[str, tuple[str | None, str]] = {
     "uq_product_grades_code": ("code", "A grade with this code already exists."),
     "uq_crate_types_code": ("code", "A crate type with this code already exists."),
     "uq_suppliers_code": ("code", "A dealer with this code already exists."),
+    "uq_price_decisions_supplier_price_id": (
+        "supplier_price_id",
+        "This price change has just been decided by someone else. Reload to see the decision.",
+    ),
     "uq_customers_code": ("code", "A customer with this code already exists."),
     "uq_warehouses_code": ("code", "A warehouse with this code already exists."),
     "uq_warehouse_locations_full_code": (

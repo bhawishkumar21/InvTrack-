@@ -30,6 +30,7 @@ from app.models.master import Product, ProductGrade
 from app.models.procurement import GoodsReceipt, GoodsReceiptItem, PurchaseOrder, PurchaseOrderItem
 from app.models.quality import Batch, InspectionResult, QualityInspection
 from app.models.sales import Dispatch
+from app.models.stock_moves import StockIssue, StockReceipt
 from app.models.stock_ops import StockAdjustment, StockTransfer, WastageRecord
 from app.models.warehouse import Warehouse, WarehouseLocation
 from app.schemas.common import Ref
@@ -162,7 +163,7 @@ def batch_list_item(
         status=b.status,
         is_quarantine=b.is_quarantine,
         product=ProductRef.model_validate(b.product),
-        grade=GradeRef.model_validate(b.grade),
+        grade=GradeRef.model_validate(b.grade) if b.grade else None,
         supplier=Ref.model_validate(b.supplier),
         warehouse=Ref.model_validate(b.warehouse),
         grn_number=grn_number,
@@ -278,7 +279,7 @@ def lookup(db: Session, actor: Actor, raw: str) -> BatchLookup:
         id=b.id,
         batch_code=b.batch_code,
         product=ProductRef.model_validate(b.product),
-        grade=GradeRef.model_validate(b.grade),
+        grade=GradeRef.model_validate(b.grade) if b.grade else None,
         warehouse=Ref.model_validate(b.warehouse),
         status=b.status,
         is_quarantine=b.is_quarantine,
@@ -292,7 +293,7 @@ def _balance_row(bal: InventoryBalance) -> BalanceRow:
         batch_id=b.id,
         batch_code=b.batch_code,
         product=ProductRef.model_validate(b.product),
-        grade=GradeRef.model_validate(b.grade),
+        grade=GradeRef.model_validate(b.grade) if b.grade else None,
         warehouse=Ref.model_validate(bal.warehouse),
         location=_loc(bal.location),
         is_quarantine=bal.is_quarantine,
@@ -315,6 +316,8 @@ _REF_NUMBERS: dict[str, tuple[Any, Any]] = {
     "stock_adjustment": (StockAdjustment.id, StockAdjustment.adjustment_number),
     "wastage": (WastageRecord.id, WastageRecord.wastage_number),
     "dispatch": (Dispatch.id, Dispatch.dispatch_number),
+    "stock_receipt": (StockReceipt.id, StockReceipt.receipt_number),
+    "stock_issue": (StockIssue.id, StockIssue.issue_number),
 }
 
 
@@ -772,7 +775,9 @@ def stock_summary(
         by_grade = [
             GradeStock(grade=GradeRef.model_validate(grades[g]), saleable_crates=c, saleable_kg=k)
             for g, (c, k) in sorted(
-                v.pop("by_grade").items(), key=lambda kv: grades[kv[0]].sort_order
+                # Ungraded batches (simplified Stock In) count in the totals, not per grade.
+                ((g, ck) for g, ck in v.pop("by_grade").items() if g in grades),
+                key=lambda kv: grades[kv[0]].sort_order,
             )
         ]
         out.append(

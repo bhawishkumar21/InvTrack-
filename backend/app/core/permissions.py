@@ -84,6 +84,9 @@ class P(StrEnum):
     OFFLINE_USE = "offline.use"
     SYNC_REVIEW = "sync.review"
     DEVICES_MANAGE = "devices.manage"
+    # Simplified stock system, Phase 5 (migration 0011): Stock In / Stock Out
+    STOCK_RECEIVE = "stock.receive"
+    STOCK_ISSUE = "stock.issue"
 
 
 PERMISSION_CATALOG: dict[P, tuple[str, str]] = {
@@ -161,6 +164,8 @@ PERMISSION_CATALOG: dict[P, tuple[str, str]] = {
     P.OFFLINE_USE: ("Offline", "Register this device, work offline and synchronize queued work"),
     P.SYNC_REVIEW: ("Offline", "Review synchronization history and resolve sync conflicts"),
     P.DEVICES_MANAGE: ("Offline", "Rename and deactivate registered devices"),
+    P.STOCK_RECEIVE: ("Stock", "Receive stock into new batches (Stock In)"),
+    P.STOCK_ISSUE: ("Stock", "Issue stock first-in, first-out (Stock Out)"),
 }
 
 SUPER_ADMIN = "SUPER_ADMIN"
@@ -195,7 +200,8 @@ DEFAULT_ROLES: dict[str, tuple[str, str, set[P]]] = {
         | {P.ALLOCATE, P.RES_RELEASE, P.PICK_READ, P.PICK_ASSIGN, P.PICK_COMPLETE}
         | {P.PICK_EXCEPTIONS, P.DISPATCH_CREATE, P.DISPATCH_CONFIRM, P.TRACE_READ}
         | {P.DASHBOARD, P.ANALYTICS, P.REPORTS, P.REPORTS_EXPORT, P.ALERTS_READ}
-        | {P.ALERTS_MANAGE, P.ALERTS_DISMISS, P.OFFLINE_USE, P.SYNC_REVIEW},
+        | {P.ALERTS_MANAGE, P.ALERTS_DISMISS, P.OFFLINE_USE, P.SYNC_REVIEW}
+        | {P.STOCK_RECEIVE, P.STOCK_ISSUE},
     ),
     "WAREHOUSE_STAFF": (
         "Warehouse Staff",
@@ -227,6 +233,8 @@ DEFAULT_ROLES: dict[str, tuple[str, str, set[P]]] = {
             P.REPORTS,
             P.ALERTS_READ,
             P.OFFLINE_USE,
+            P.STOCK_RECEIVE,
+            P.STOCK_ISSUE,
         },
     ),
     "QUALITY_INSPECTOR": (

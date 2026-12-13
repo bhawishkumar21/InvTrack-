@@ -26,7 +26,7 @@ import { formatMoney } from '@/lib/stock'
 import { cn } from '@/lib/utils'
 
 /** Query paths invalidated after a price is recorded. */
-const PRICE_PATHS = ['/supplier-prices', '/supplier-prices/current']
+const PRICE_PATHS = ['/supplier-prices', '/supplier-prices/current', '/supplier-prices/review', '/stock/reorder-suggestions']
 
 export type PriceScope = { productId: string; supplierId?: never } | { supplierId: string; productId?: never }
 

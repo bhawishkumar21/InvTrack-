@@ -141,6 +141,7 @@ class PurchaseOrderItem(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         UniqueConstraint("po_id", "line_no", name="uq_purchase_order_items_line"),
         # Referenced by goods_receipt_items: (line, its PO, its product) must match.
         UniqueConstraint("id", "po_id", "product_id", name="uq_purchase_order_items_ref"),
+        Index("ix_purchase_order_items_reference_price_id", "reference_price_id"),
         Index(
             "uq_purchase_order_items_product_grade",
             "po_id",
@@ -166,6 +167,11 @@ class PurchaseOrderItem(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     received_crates: Mapped[int] = mapped_column(Integer, server_default="0", nullable=False)
     received_kg: Mapped[Decimal] = mapped_column(KG, server_default="0", nullable=False)
     notes: Mapped[str | None] = mapped_column(Text)
+    #: The recorded dealer price this line's price was based on (migration 0012), so the
+    #: difference from the dealer's latest price stays visible. NULL = typed without one.
+    reference_price_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), fk("supplier_prices.id")
+    )
 
     purchase_order: Mapped[PurchaseOrder] = relationship(back_populates="items")
     product: Mapped["Product"] = relationship(lazy="joined")

@@ -1,5 +1,6 @@
 import {
   ArrowDownUp,
+  BarChart3,
   Bell,
   ClipboardList,
   LayoutDashboard,
@@ -11,7 +12,7 @@ import {
 } from 'lucide-react'
 
 /**
- * Sidebar navigation of the simplified InvTrack stock system: eight sections, nothing else.
+ * Sidebar navigation of the simplified InvTrack stock system: nine sections, nothing else.
  * The older warehouse / quality / sales screens still exist in the code base (src/features) but
  * are no longer routed or shown.
  */
@@ -32,7 +33,7 @@ export interface NavGroup {
 }
 
 /** Current delivery phase of the simplification: sections from later phases show a placeholder. */
-export const CURRENT_PHASE = 4
+export const CURRENT_PHASE = 6
 
 export const NAV_ITEMS: NavItem[] = [
   { title: 'Dashboard', path: '/', icon: LayoutDashboard, phase: 0, description: 'Stock at a glance', permission: 'dashboard.read' },
@@ -42,6 +43,7 @@ export const NAV_ITEMS: NavItem[] = [
   { title: 'Dealers', path: '/dealers', icon: Truck, phase: 2, description: 'Dealers, the products they supply and their prices', permission: 'suppliers.read' },
   { title: 'Purchase Orders', path: '/purchase-orders', icon: ClipboardList, phase: 2, description: 'Orders to dealers. A draft is never sent until you approve it.', permission: 'purchase_orders.read' },
   { title: 'Alerts', path: '/alerts', icon: Bell, phase: 5, description: 'Low-stock alerts and reorder suggestions', permission: 'alerts.read' },
+  { title: 'Reports', path: '/reports', icon: BarChart3, phase: 6, description: 'Stock reports, analytics and CSV/PDF exports', permission: 'reports.read' },
   { title: 'Settings', path: '/settings', icon: Settings, phase: 2, description: 'Your account, password, theme and users' },
 ]
 

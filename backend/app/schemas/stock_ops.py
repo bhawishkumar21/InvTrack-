@@ -38,7 +38,8 @@ class BatchBrief(BaseModel):
     id: uuid.UUID
     batch_code: str
     product: ProductRef
-    grade: GradeRef
+    #: None for batches received through simplified Stock In (no grading).
+    grade: GradeRef | None = None
     is_quarantine: bool
     estimated_expiry_date: date | None
     #: Which units this batch tracks (the other must stay zero).

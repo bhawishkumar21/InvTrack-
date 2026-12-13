@@ -300,6 +300,68 @@ def stock_level_conditions(db: Session, rules: Rules, today: date) -> list[Condi
     return out
 
 
+#: condition_key of the simplified stock system's product-level low-stock alerts (Phase 5).
+MIN_STOCK_KEY = "min_stock"
+
+
+def min_stock_conditions(
+    db: Session, rules: Rules | None = None, today: date | None = None,
+    product_ids: Iterable[uuid.UUID] | None = None,
+) -> list[Condition]:  # fmt: skip
+    """Simplified stock system (Phase 5): a product whose AVAILABLE quantity (on hand minus
+    reserved, quarantine excluded, across all warehouses) is at or below its configured
+    `min_stock_level`. Products without a minimum (0) and inactive products never alert.
+    One condition per product (warehouse-independent), so there is never more than one open
+    alert per product. Independent of `alert_rules` (the threshold is on the product)."""
+    stmt = select(Product).where(Product.is_active.is_(True), Product.min_stock_level > 0)
+    if product_ids is not None:
+        stmt = stmt.where(Product.id.in_(list(product_ids)))
+    products = list(db.scalars(stmt))
+    if not products:
+        return []
+    free = func.sum(InventoryBalance.crates - InventoryBalance.reserved_crates)
+    levels = {
+        pid: int(q or 0)
+        for pid, q in db.execute(
+            select(InventoryBalance.product_id, free)
+            .where(
+                InventoryBalance.is_quarantine.is_(False),
+                InventoryBalance.product_id.in_([p.id for p in products]),
+            )
+            .group_by(InventoryBalance.product_id)
+        )
+    }
+    out = []
+    for p in products:
+        available = levels.get(p.id, 0)
+        if available > p.min_stock_level:
+            continue
+        out.append(
+            Condition(
+                "LOW_STOCK",
+                "HIGH" if available <= 0 else "MEDIUM",
+                # Out of stock is the same condition (at or below the minimum) at its worst:
+                # one alert that escalates MEDIUM -> HIGH, never a second alert.
+                f"Out of stock: {p.name}" if available <= 0 else f"Low stock: {p.name}",
+                f"{available} {p.unit} available; minimum stock is {p.min_stock_level} {p.unit}. "
+                f"Suggested reorder: {p.reorder_qty} {p.unit}.",
+                "product",
+                p.id,
+                p.name,
+                None,
+                p.id,
+                MIN_STOCK_KEY,
+                {
+                    "available": available,
+                    "min_stock_level": p.min_stock_level,
+                    "reorder_qty": p.reorder_qty,
+                    "unit": p.unit,
+                },
+            )
+        )
+    return out
+
+
 def wastage_conditions(db: Session, rules: Rules, today: date) -> list[Condition]:
     """Applied wastage kg ÷ kg put away (stock-in) over the trailing N days, per warehouse.
     Warehouses with no stock-in in the window are not rated (ratio undefined)."""
@@ -569,6 +631,7 @@ def workflow_conditions(db: Session, rules: Rules, today: date, now: datetime) -
 EVALUATORS: list[Callable[..., list[Condition]]] = [
     expiry_conditions,
     stock_level_conditions,
+    min_stock_conditions,
     wastage_conditions,
 ]
 
@@ -606,13 +669,19 @@ def open_condition_filter() -> Any:
     )
 
 
-def apply(db: Session, conditions: Iterable[Condition]) -> Stats:
+def apply(db: Session, conditions: Iterable[Condition], *, scope: Any = None) -> Stats:
+    """Raise / refresh / resolve alerts so they match `conditions`. With `scope` (an extra SQL
+    condition on Alert), only open alerts inside that scope are considered for resolution:
+    used to re-check a few products without evaluating every rule."""
     now = utcnow()
     stats = Stats()
     current = {c.key: c for c in conditions}
+    open_stmt = select(Alert).where(open_condition_filter())
+    if scope is not None:
+        open_stmt = open_stmt.where(scope)
     existing = {
         (a.alert_type, a.entity_type, a.entity_id, a.condition_key): a
-        for a in db.scalars(select(Alert).where(open_condition_filter()).with_for_update())
+        for a in db.scalars(open_stmt.with_for_update())
     }
     for key, c in current.items():
         a = existing.get(key)

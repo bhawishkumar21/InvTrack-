@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 from app.core.permissions import P
 from app.core.time import business_today, utcnow
 from app.models.identity import User
-from app.models.master import Product, ProductGrade, Supplier
+from app.models.master import Product, ProductGrade, Supplier, SupplierPrice
 from app.models.procurement import (
     RECEIVABLE_PO_STATUSES,
     GoodsReceipt,
@@ -38,6 +38,7 @@ from app.schemas.common import Ref
 from app.schemas.procurement import (
     GradeRef,
     GRNBrief,
+    LinePriceRef,
     POLineIn,
     POLineOut,
     POListItem,
@@ -48,7 +49,7 @@ from app.schemas.procurement import (
     QtyTotals,
     UserRef,
 )
-from app.services import audit, crud
+from app.services import audit, crud, price_review
 from app.services.audit import AuditAction
 from app.services.context import Actor
 from app.services.errors import Conflict, Forbidden, NotFound, Unprocessable
@@ -164,7 +165,13 @@ def _over(ordered: Any, received: Any) -> Any:
     return None if ordered is None else max(received - ordered, 0 * ordered)
 
 
-def line_out(i: PurchaseOrderItem) -> POLineOut:
+def line_out(
+    i: PurchaseOrderItem,
+    prices: dict[uuid.UUID, SupplierPrice] | None = None,
+    latest: SupplierPrice | None = None,
+) -> POLineOut:
+    """`prices` (reference rows by id) and `latest` (the dealer's latest price for the line's
+    product) are given only to users with dealer-price access."""
     value: Decimal | None = None
     if i.unit_price is not None:
         qty = i.ordered_kg if i.price_unit == "KG" else Decimal(i.ordered_crates or 0)
@@ -186,7 +193,37 @@ def line_out(i: PurchaseOrderItem) -> POLineOut:
         over_received_crates=_over(i.ordered_crates, i.received_crates),
         over_received_kg=_over(i.ordered_kg, i.received_kg),
         notes=i.notes,
+        reference_price_id=i.reference_price_id,
+        reference_price=_price_ref(
+            prices.get(i.reference_price_id) if prices and i.reference_price_id else None
+        ),
+        latest_dealer_price=_price_ref(latest),
+        difference_from_latest=(
+            i.unit_price - latest.unit_price
+            if latest is not None and i.unit_price is not None and i.price_unit == "CRATE"
+            else None
+        ),
     )
+
+
+def _price_ref(row: SupplierPrice | None) -> LinePriceRef | None:
+    if row is None:
+        return None
+    return LinePriceRef(id=row.id, unit_price=row.unit_price, recorded_at=row.recorded_at)
+
+
+def lines_out(db: Session, actor: Actor, po: PurchaseOrder) -> list[POLineOut]:
+    if not actor.has(P.SUPPLIERS_READ):
+        return [line_out(i) for i in po.items]
+    refs = {i.reference_price_id for i in po.items if i.reference_price_id}
+    prices = {
+        r.id: r for r in db.scalars(select(SupplierPrice).where(SupplierPrice.id.in_(refs)))
+    } if refs else {}  # fmt: skip
+    # Dealer prices are per product unit, so the comparison applies to counted products only.
+    latest = price_review.latest_prices(
+        db, [(po.supplier_id, i.product_id) for i in po.items if price_review.counted(i.product)]
+    )
+    return [line_out(i, prices, latest.get((po.supplier_id, i.product_id))) for i in po.items]
 
 
 def totals(items: list[PurchaseOrderItem]) -> QtyTotals:
@@ -253,7 +290,7 @@ def po_out(db: Session, actor: Actor, po: PurchaseOrder) -> POOut:
     users = user_refs(
         db, {po.created_by, po.submitted_by, po.approved_by, po.rejected_by, po.cancelled_by}
     )
-    lines = [line_out(i) for i in po.items]
+    lines = lines_out(db, actor, po)
     values = [ln.line_value for ln in lines if ln.line_value is not None]
     return POOut(
         id=po.id,
@@ -327,6 +364,7 @@ def snapshot(po: PurchaseOrder) -> dict[str, Any]:
             "ordered_kg": audit.to_jsonable(i.ordered_kg),
             "unit_price": audit.to_jsonable(i.unit_price),
             "price_unit": i.price_unit,
+            "reference_price_id": str(i.reference_price_id) if i.reference_price_id else None,
             "received_crates": i.received_crates,
             "received_kg": audit.to_jsonable(i.received_kg),
         }
@@ -349,9 +387,12 @@ def _check_header(db: Session, actor: Actor, body: POWrite) -> None:
         raise Unprocessable("The destination warehouse is inactive.", field="warehouse_id")
 
 
-def _build_lines(db: Session, lines: list[POLineIn]) -> list[PurchaseOrderItem]:
+def _build_lines(
+    db: Session, actor: Actor, supplier_id: uuid.UUID, lines: list[POLineIn]
+) -> tuple[list[PurchaseOrderItem], list[price_review.Override]]:
     seen: set[tuple[uuid.UUID, uuid.UUID | None]] = set()
     out: list[PurchaseOrderItem] = []
+    overrides: list[price_review.Override] = []
     for n, ln in enumerate(lines, start=1):
         field = f"lines.{n - 1}"
         product = db.get(Product, ln.product_id)
@@ -377,6 +418,14 @@ def _build_lines(db: Session, lines: list[POLineIn]) -> list[PurchaseOrderItem]:
                 field=f"{field}.product_id",
             )
         seen.add(key)
+        # Phase 7: reference price and price-warning rules (see services/price_review).
+        override = price_review.check_po_line(
+            db, actor, n=n, field=field, supplier_id=supplier_id, product=product,
+            unit_price=ln.unit_price, price_unit=ln.price_unit,
+            reference_price_id=ln.reference_price_id, confirm_override=ln.confirm_price_override,
+        )  # fmt: skip
+        if override is not None:
+            overrides.append(override)
         out.append(
             PurchaseOrderItem(
                 line_no=n,
@@ -387,9 +436,28 @@ def _build_lines(db: Session, lines: list[POLineIn]) -> list[PurchaseOrderItem]:
                 unit_price=ln.unit_price,
                 price_unit=ln.price_unit,
                 notes=ln.notes,
+                reference_price_id=ln.reference_price_id,
             )
         )
-    return out
+    return out, overrides
+
+
+def _record_overrides(
+    w: WriteContext, po: PurchaseOrder, overrides: list[price_review.Override]
+) -> None:
+    """One audit entry per explicitly confirmed price override."""
+    for o in overrides:
+        audit.record(
+            w.db, action=AuditAction.PRICE_OVERRIDE, entity_type=ENTITY, entity_id=po.id,
+            actor_id=w.actor.id, meta=w.meta,
+            after={
+                "po_number": po.po_number, "supplier_id": str(po.supplier_id),
+                "line_no": o.line_no, "product_id": str(o.product_id),
+                "unit_price": str(o.unit_price), "last_accepted_price": str(o.baseline_price),
+                "rejected_price": str(o.rejected_price),
+                "rejected_supplier_price_id": str(o.supplier_price_id),
+            },
+        )  # fmt: skip
 
 
 def _check_status(po: PurchaseOrder, allowed: tuple[str, ...], action: str) -> None:
@@ -439,11 +507,12 @@ def create_po(w: WriteContext, body: POWrite) -> POOut:
         created_by=w.actor.id,
         updated_by=w.actor.id,
     )
-    po.items = _build_lines(db, body.lines)
+    po.items, overrides = _build_lines(db, w.actor, body.supplier_id, body.lines)
     db.add(po)
     db.flush()
     db.refresh(po)
     _record(w, po, AuditAction.CREATE, None, snapshot(po))
+    _record_overrides(w, po, overrides)
     return po_out(db, w.actor, po)
 
 
@@ -466,7 +535,8 @@ def update_po(w: WriteContext, po_id: uuid.UUID, body: POUpdate) -> POOut:
     po.notes = body.notes
     po.items.clear()
     db.flush()  # delete old lines first so (po_id, line_no) can be reused
-    po.items.extend(_build_lines(db, body.lines))
+    new_items, overrides = _build_lines(db, w.actor, body.supplier_id, body.lines)
+    po.items.extend(new_items)
     _bump(w, po)
     db.flush()
     db.refresh(po)
@@ -474,6 +544,7 @@ def update_po(w: WriteContext, po_id: uuid.UUID, body: POUpdate) -> POOut:
     b, a = audit.diff(before, after)
     if a:
         _record(w, po, AuditAction.UPDATE, b, a)
+    _record_overrides(w, po, overrides)
     return po_out(db, w.actor, po)
 
 

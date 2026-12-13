@@ -8,9 +8,6 @@ very same query, so an export always contains exactly the filtered data shown on
 
 import csv
 import io
-import uuid
-from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -19,7 +16,7 @@ from sqlalchemy import and_, case, cast, func, literal, select, true
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.time import business_day_bounds_utc, business_today, utcnow
+from app.core.time import business_today, utcnow
 from app.models.inventory import InventoryBalance, InventoryMovement
 from app.models.master import Customer, Product, ProductGrade, Supplier
 from app.models.procurement import GoodsReceipt, GoodsReceiptItem, PurchaseOrder, PurchaseOrderItem
@@ -27,69 +24,12 @@ from app.models.quality import Batch, InspectionResult, QualityInspection
 from app.models.sales import Dispatch, DispatchLine, SalesOrder, SalesOrderLine
 from app.models.stock_ops import WastageRecord
 from app.models.warehouse import Warehouse, WarehouseLocation
-from app.schemas.insight import ReportColumn, ReportInfo, ReportResult
+from app.schemas.insight import ReportInfo, ReportResult
+from app.services import reports_simple
 from app.services.analytics import EXPIRY_CLASSES, _expiry_class
 from app.services.context import Actor
 from app.services.errors import Forbidden, NotFound, Unprocessable
-
-
-@dataclass(frozen=True)
-class RF:
-    """Report filters."""
-
-    q: str | None = None
-    warehouse_id: uuid.UUID | None = None
-    product_id: uuid.UUID | None = None
-    grade_id: uuid.UUID | None = None
-    date_from: date | None = None
-    date_to: date | None = None
-
-
-@dataclass(frozen=True)
-class ReportDef:
-    key: str
-    title: str
-    description: str
-    columns: list[ReportColumn]
-    build: Callable[[Actor, RF], Any]
-    default_sort: str
-    search: list[str]
-    totals: list[str]
-    filters: list[str]
-    date_basis: str | None
-
-
-def C(key: str, label: str, kind: str = "text", sortable: bool = True) -> ReportColumn:  # noqa: N802
-    return ReportColumn(key=key, label=label, kind=kind, sortable=sortable)
-
-
-def _scope(stmt: Any, actor: Actor, col: Any, f: RF) -> Any:
-    if not actor.all_warehouses:
-        stmt = stmt.where(col.in_(set(actor.warehouse_ids) or {uuid.UUID(int=0)}))
-    if f.warehouse_id:
-        stmt = stmt.where(col == f.warehouse_id)
-    return stmt
-
-
-def _dates(stmt: Any, col: Any, f: RF, *, is_date: bool = False) -> Any:
-    if f.date_from:
-        stmt = stmt.where(
-            col >= (f.date_from if is_date else business_day_bounds_utc(f.date_from)[0])
-        )
-    if f.date_to:
-        stmt = stmt.where(
-            col <= f.date_to if is_date else col < business_day_bounds_utc(f.date_to)[1]
-        )
-    return stmt
-
-
-def _pg(stmt: Any, f: RF, product_col: Any = None, grade_col: Any = None) -> Any:
-    if f.product_id and product_col is not None:
-        stmt = stmt.where(product_col == f.product_id)
-    if f.grade_id and grade_col is not None:
-        stmt = stmt.where(grade_col == f.grade_id)
-    return stmt
-
+from app.services.report_defs import RF, C, ReportDef, _dates, _pg, _scope
 
 QTY = [C("crates", "Crates", "int"), C("kg", "Kg", "kg")]
 
@@ -130,7 +70,7 @@ def _inventory(actor: Actor, f: RF) -> Any:
         .select_from(InventoryBalance)
         .join(Batch, Batch.id == InventoryBalance.batch_id)
         .join(Product, Product.id == Batch.product_id)
-        .join(ProductGrade, ProductGrade.id == Batch.grade_id)
+        .outerjoin(ProductGrade, ProductGrade.id == Batch.grade_id)
         .join(Warehouse, Warehouse.id == InventoryBalance.warehouse_id)
         .where((InventoryBalance.crates > 0) | (InventoryBalance.kg > 0))
         .group_by(Warehouse.code, Product.name, ProductGrade.name)
@@ -159,7 +99,7 @@ def _movements(actor: Actor, f: RF) -> Any:
         .select_from(InventoryMovement)
         .join(Batch, Batch.id == InventoryMovement.batch_id)
         .join(Product, Product.id == Batch.product_id)
-        .join(ProductGrade, ProductGrade.id == Batch.grade_id)
+        .outerjoin(ProductGrade, ProductGrade.id == Batch.grade_id)
         .join(Warehouse, Warehouse.id == InventoryMovement.warehouse_id)
         .join(WarehouseLocation, WarehouseLocation.id == InventoryMovement.location_id)
     )
@@ -183,7 +123,7 @@ def _per_batch(actor: Actor, f: RF, *extra: Any, quarantine: bool | None = None)
         .select_from(InventoryBalance)
         .join(Batch, Batch.id == InventoryBalance.batch_id)
         .join(Product, Product.id == Batch.product_id)
-        .join(ProductGrade, ProductGrade.id == Batch.grade_id)
+        .outerjoin(ProductGrade, ProductGrade.id == Batch.grade_id)
         .join(Warehouse, Warehouse.id == InventoryBalance.warehouse_id)
         .where((InventoryBalance.crates > 0) | (InventoryBalance.kg > 0))
     )
@@ -250,7 +190,7 @@ def _wastage(actor: Actor, f: RF) -> Any:
         .select_from(WastageRecord)
         .join(Batch, Batch.id == WastageRecord.batch_id)
         .join(Product, Product.id == Batch.product_id)
-        .join(ProductGrade, ProductGrade.id == Batch.grade_id)
+        .outerjoin(ProductGrade, ProductGrade.id == Batch.grade_id)
         .join(Warehouse, Warehouse.id == WastageRecord.warehouse_id)
         .join(WarehouseLocation, WarehouseLocation.id == WastageRecord.location_id)
         .where(WastageRecord.status == "APPLIED")
@@ -424,7 +364,7 @@ def _dispatch(actor: Actor, f: RF) -> Any:
         .join(Customer, Customer.id == Dispatch.customer_id)
         .join(Batch, Batch.id == DispatchLine.batch_id)
         .join(Product, Product.id == Batch.product_id)
-        .join(ProductGrade, ProductGrade.id == Batch.grade_id)
+        .outerjoin(ProductGrade, ProductGrade.id == Batch.grade_id)
         .join(Warehouse, Warehouse.id == Dispatch.warehouse_id)
         .join(WarehouseLocation, WarehouseLocation.id == DispatchLine.location_id)
         .where(Dispatch.status == "DISPATCHED")
@@ -451,7 +391,7 @@ def _warehouse_stock(actor: Actor, f: RF) -> Any:
         .select_from(InventoryBalance)
         .join(Batch, Batch.id == InventoryBalance.batch_id)
         .join(Product, Product.id == Batch.product_id)
-        .join(ProductGrade, ProductGrade.id == Batch.grade_id)
+        .outerjoin(ProductGrade, ProductGrade.id == Batch.grade_id)
         .join(Warehouse, Warehouse.id == InventoryBalance.warehouse_id)
         .join(WarehouseLocation, WarehouseLocation.id == InventoryBalance.location_id)
         .where((InventoryBalance.crates > 0) | (InventoryBalance.kg > 0))
@@ -732,7 +672,12 @@ REPORTS: dict[str, ReportDef] = {
 }
 
 
-def catalog() -> list[ReportInfo]:
+def _allowed(r: ReportDef, actor: Actor) -> bool:
+    return all(actor.has(p) for p in r.requires)
+
+
+def catalog(actor: Actor, suite: str = "warehouse") -> list[ReportInfo]:
+    """Reports of one suite that the user may open."""
     return [
         ReportInfo(
             key=r.key,
@@ -742,13 +687,16 @@ def catalog() -> list[ReportInfo]:
             date_basis=r.date_basis,
         )
         for r in REPORTS.values()
+        if r.suite == suite and _allowed(r, actor)
     ]
 
 
-def get_def(key: str) -> ReportDef:
+def get_def(key: str, actor: Actor) -> ReportDef:
     r = REPORTS.get(key)
     if r is None:
         raise NotFound("Report not found.")
+    if not _allowed(r, actor):
+        raise Forbidden("You do not have permission to view this report.")
     return r
 
 
@@ -793,7 +741,7 @@ def _filters_dict(f: RF) -> dict[str, Any]:
 def run(
     db: Session, actor: Actor, key: str, f: RF, *, sort: str | None, page: int, page_size: int
 ) -> ReportResult:
-    r = get_def(key)
+    r = get_def(key, actor)
     stmt = _query(r, actor, f, sort)
     total = int(db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0)
     totals_sub = stmt.order_by(None).subquery()
@@ -825,7 +773,7 @@ def run(
 def export_rows(
     db: Session, actor: Actor, key: str, f: RF, sort: str | None
 ) -> tuple[ReportDef, list[dict[str, Any]], bool]:
-    r = get_def(key)
+    r = get_def(key, actor)
     cap = get_settings().report_export_max_rows
     rows = [
         _norm(r, dict(m)) for m in db.execute(_query(r, actor, f, sort).limit(cap + 1)).mappings()
@@ -844,6 +792,10 @@ def _cell(v: Any, kind: str) -> str:
         return v.isoformat()
     if isinstance(v, Decimal) and kind == "kg":
         return f"{v:.3f}"
+    if isinstance(v, Decimal) and kind == "money":
+        return f"{v:.2f}"
+    if isinstance(v, Decimal) and kind == "pct":
+        return f"{v:.1f}"
     return str(v)
 
 
@@ -914,5 +866,8 @@ def to_pdf(r: ReportDef, rows: list[dict[str, Any]], f: RF, truncated: bool) -> 
     doc.build(story)
     return buf.getvalue()
 
+
+# The simplified-stock reports (Phase 6) share the engine, the filters and the exports.
+REPORTS.update(reports_simple.DEFS)
 
 __all__ = ["EXPIRY_CLASSES", "REPORTS", "RF", "catalog", "export_rows", "run", "to_csv", "to_pdf"]

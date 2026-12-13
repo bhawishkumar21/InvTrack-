@@ -418,7 +418,13 @@ def distribution(db: Session, actor: Actor, f: Filters) -> Distribution:
     return Distribution(
         generated_at=utcnow(),
         by_product=group(lambda r: str(r[0]), lambda r: (products[r[0]].name, products[r[0]].sku)),
-        by_grade=group(lambda r: str(r[1]), lambda r: (grades[r[1]].name, grades[r[1]].code)),
+        # Batches received through simplified Stock In have no grade.
+        by_grade=group(
+            lambda r: str(r[1]),
+            lambda r: (
+                (grades[r[1]].name, grades[r[1]].code) if r[1] in grades else ("Ungraded", None)
+            ),
+        ),
         by_warehouse=group(lambda r: str(r[2]), lambda r: (whs[r[2]].name, whs[r[2]].code)),
         by_location=group(lambda r: f"{r[2]}|{r[3]}", lambda r: (r[3], whs[r[2]].code)),
     )
@@ -662,7 +668,7 @@ def expiry(
                 batch_id=b.id,
                 batch_code=b.batch_code,
                 product=ProductRef.model_validate(b.product),
-                grade=GradeRef.model_validate(b.grade),
+                grade=GradeRef.model_validate(b.grade) if b.grade else None,
                 warehouse=Ref.model_validate(whs[b.warehouse_id]),
                 expiry_class=r.cls,
                 basis=basis,

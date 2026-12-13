@@ -1,6 +1,6 @@
-import { Camera, ScanBarcode, SearchX, Loader2 } from 'lucide-react'
+import { Camera, Loader2, ScanBarcode, Search, SearchX } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useLocation, useNavigate } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 
 import { AccessDenied } from '@/components/data/states'
 import { PageHeader } from '@/components/PageHeader'
@@ -191,7 +191,10 @@ export function ScanPage() {
               {result.fromCamera && cam.camera.state === 'on' ? (
                 <p className="text-sm text-muted-foreground">The camera is still scanning: show another barcode. This one will not be looked up again.</p>
               ) : null}
-              <div><Button variant="outline" onClick={again}><ScanBarcode /> Scan another product</Button></div>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" onClick={again}><ScanBarcode /> Scan another product</Button>
+                {result.kind !== 'error' ? <Button variant="ghost" asChild><Link to="/products"><Search /> Search products by name</Link></Button> : null}
+              </div>
             </CardContent>
           </Card>
         ) : null}

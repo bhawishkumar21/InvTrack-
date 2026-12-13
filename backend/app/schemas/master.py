@@ -138,12 +138,22 @@ class ProductUpdate(VersionedUpdate):
     unit: Unit | None = None
     min_stock_level: StockLevel | None = None
     reorder_qty: ReorderQty | None = None
+    #: Phase 7: the dealer to reorder from (needs products.manage); null clears it. The dealer
+    #: must be active and have a recorded price for this product.
+    preferred_supplier_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
     def _one_barcode_field(self) -> "ProductUpdate":
         if "barcode" in self.model_fields_set and self.barcodes is not None:
             raise ValueError("Send either barcode or barcodes, not both.")
         return self
+
+
+class PreferredDealerRef(ORMModel):
+    id: uuid.UUID
+    code: str
+    name: str
+    is_active: bool
 
 
 class ProductOut(AuditedOut):
@@ -166,6 +176,8 @@ class ProductOut(AuditedOut):
     image_height: int | None
     image_size_bytes: int | None
     image_updated_at: datetime | None
+    #: Phase 7: the configured preferred dealer (id, code, name, is_active), or None.
+    preferred_supplier: PreferredDealerRef | None = None
 
 
 class BarcodeOwner(ORMModel):

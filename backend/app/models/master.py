@@ -8,11 +8,13 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    ForeignKeyConstraint,
     Index,
     Integer,
     Numeric,
     String,
     Text,
+    UniqueConstraint,
     func,
     text,
     true,
@@ -20,6 +22,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, foreign, mapped_column, relationship
 
+from app.core.config import DB_SCHEMA
 from app.db.base import AuditedMixin, Base, UUIDPrimaryKeyMixin, fk
 
 CODE_CHECK = "code ~ '^[A-Z0-9][A-Z0-9_-]{0,31}$'"
@@ -62,6 +65,7 @@ class Product(UUIDPrimaryKeyMixin, AuditedMixin, Base):
         CheckConstraint(
             "image_key IS NULL OR image_key ~ '^[0-9a-f]{32}$'", name="image_key_format"
         ),
+        Index("ix_products_preferred_supplier_id", "preferred_supplier_id"),
         Index(
             "uq_products_barcode",
             "barcode",
@@ -97,8 +101,15 @@ class Product(UUIDPrimaryKeyMixin, AuditedMixin, Base):
     image_width: Mapped[int | None] = mapped_column(Integer)
     image_height: Mapped[int | None] = mapped_column(Integer)
     image_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Dealer chosen by the user for reorders (migration 0012). Never changed automatically: a
+    #: cheaper dealer is only shown as an alternative. NULL = none chosen (the cheapest active
+    #: dealer is suggested instead).
+    preferred_supplier_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), fk("suppliers.id")
+    )
 
     category: Mapped[ProductCategory | None] = relationship(lazy="joined")
+    preferred_supplier: Mapped["Supplier | None"] = relationship(lazy="joined")
     default_crate_type: Mapped[CrateType | None] = relationship(lazy="joined")
     #: The product's active barcodes, oldest first (the first is also kept in `barcode`).
     barcodes: Mapped[list["ProductBarcode"]] = relationship(
@@ -239,6 +250,9 @@ class SupplierPrice(UUIDPrimaryKeyMixin, Base):
         CheckConstraint("unit_price >= 0", name="unit_price_nonneg"),
         Index("ix_supplier_prices_product_supplier", "product_id", "supplier_id", "recorded_at"),
         Index("ix_supplier_prices_supplier_id", "supplier_id"),
+        # Target of the composite foreign keys of price_decisions (migration 0012): a decision's
+        # price rows must belong to the decision's own dealer and product.
+        UniqueConstraint("id", "supplier_id", "product_id", name="uq_supplier_prices_ref"),
     )
 
     supplier_id: Mapped[uuid.UUID] = mapped_column(
@@ -256,6 +270,69 @@ class SupplierPrice(UUIDPrimaryKeyMixin, Base):
 
     supplier: Mapped[Supplier] = relationship(lazy="joined")
     product: Mapped[Product] = relationship(lazy="joined")
+
+
+PRICE_DECISIONS = ("ACCEPTED", "REJECTED")
+
+
+class PriceDecision(UUIDPrimaryKeyMixin, Base):
+    """A user's accept / reject decision on one dealer price INCREASE (migration 0012).
+
+    The decision belongs to the price-change event: `supplier_price_id` is the first price row of
+    the new price level (re-recording the same price adds rows to the same level, never a new
+    event). One decision per event (UNIQUE), so duplicate or concurrent decisions cannot both be
+    saved. `baseline_price_id` is the last accepted price the increase was compared with. Rows
+    are never updated or deleted; a later increase is a new event with its own decision.
+    """
+
+    __tablename__ = "price_decisions"
+    __table_args__ = (
+        CheckConstraint("decision IN ('ACCEPTED', 'REJECTED')", name="decision_valid"),
+        CheckConstraint("new_price > baseline_price", name="is_increase"),
+        CheckConstraint("supplier_price_id <> baseline_price_id", name="distinct_prices"),
+        UniqueConstraint("supplier_price_id", name="uq_price_decisions_supplier_price_id"),
+        ForeignKeyConstraint(
+            ["supplier_price_id", "supplier_id", "product_id"],
+            [
+                f"{DB_SCHEMA}.supplier_prices.id",
+                f"{DB_SCHEMA}.supplier_prices.supplier_id",
+                f"{DB_SCHEMA}.supplier_prices.product_id",
+            ],
+            name="fk_price_decisions_supplier_price",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["baseline_price_id", "supplier_id", "product_id"],
+            [
+                f"{DB_SCHEMA}.supplier_prices.id",
+                f"{DB_SCHEMA}.supplier_prices.supplier_id",
+                f"{DB_SCHEMA}.supplier_prices.product_id",
+            ],
+            name="fk_price_decisions_baseline_price",
+            ondelete="RESTRICT",
+        ),
+        Index("ix_price_decisions_product_supplier", "product_id", "supplier_id"),
+    )
+
+    supplier_price_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    baseline_price_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    supplier_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), fk("suppliers.id"), nullable=False
+    )
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), fk("products.id"), nullable=False
+    )
+    #: Copies of the two prices at decision time (the rows themselves are never edited).
+    baseline_price: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    new_price: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    decision: Mapped[str] = mapped_column(String(10), nullable=False)
+    note: Mapped[str | None] = mapped_column(Text)
+    decided_by: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), fk("users.id"), nullable=False
+    )
+    decided_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
 
 
 class Customer(UUIDPrimaryKeyMixin, _PartnerColumns, AuditedMixin, Base):
