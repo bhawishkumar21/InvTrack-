@@ -1,7 +1,8 @@
 """Product photos (migration 0010).
 
-The image is a FILE in the media folder (`settings.media_dir`, a Docker volume), never a database
-column: the products row keeps only a random file key and metadata (size, width, height, time).
+The image is a FILE in the media store (services/media_storage.py: a local folder in development,
+a private Supabase Storage bucket when deployed), never a database column: the products row keeps
+only a random file key and metadata (size, width, height, time).
 
 Every upload is decoded and re-encoded (Pillow) before it is stored: only real JPEG / PNG / WebP
 images are accepted, camera rotation is applied, hidden metadata (EXIF, including the location a
@@ -13,12 +14,10 @@ committed, and new files are removed again if it is not, so no files are left be
 
 import io
 import logging
-import os
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
 
 from fastapi import Response
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -28,6 +27,7 @@ from app.models.master import Product
 from app.services import crud
 from app.services.errors import DomainError, NotFound, Unprocessable
 from app.services.idempotency import WriteContext
+from app.services.media_storage import StorageUnavailable, get_storage
 
 log = logging.getLogger(__name__)
 
@@ -64,14 +64,11 @@ class Processed:
     height: int
 
 
-def media_root() -> Path:
-    return Path(get_settings().media_dir) / "products"
-
-
-def file_path(key: str, *, thumb: bool = False) -> Path:
+def object_name(key: str, *, thumb: bool = False) -> str:
+    """Storage object for an image key (same layout as the former media folder)."""
     if len(key) != 32 or any(c not in "0123456789abcdef" for c in key):
         raise ValueError("invalid image key")  # keys are generated here; never a user path
-    return media_root() / (f"{key}-thumb.jpg" if thumb else f"{key}.jpg")
+    return f"products/{key}-thumb.jpg" if thumb else f"products/{key}.jpg"
 
 
 def process(data: bytes, content_type: str | None) -> Processed:
@@ -128,28 +125,20 @@ def process(data: bytes, content_type: str | None) -> Processed:
     return Processed(full=full, thumb=thumb, width=width, height=height)
 
 
-def _write(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    try:
-        with open(tmp, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
+def _write(key: str, image: Processed) -> None:
+    store = get_storage()
+    store.put(object_name(key), image.full, "image/jpeg")
+    store.put(object_name(key, thumb=True), image.thumb, "image/jpeg")
 
 
 def delete_files(key: str | None) -> None:
     """Remove an image's files. Never raises: a leftover file is logged, not an error."""
     if not key:
         return
-    for thumb in (False, True):
-        try:
-            file_path(key, thumb=thumb).unlink(missing_ok=True)
-        except OSError:
-            log.warning("could not remove product image file %s", key, exc_info=True)
+    try:
+        get_storage().delete([object_name(key), object_name(key, thumb=True)])
+    except (OSError, StorageUnavailable):
+        log.warning("could not remove product image file %s", key, exc_info=True)
 
 
 def _apply(
@@ -180,8 +169,7 @@ def replace(
     image = process(data, content_type)
     key = uuid.uuid4().hex
     try:
-        _write(file_path(key), image.full)
-        _write(file_path(key, thumb=True), image.thumb)
+        _write(key, image)
         response, old_key = _apply(
             w,
             product_id,
@@ -224,8 +212,8 @@ def remove(w: WriteContext, product_id: uuid.UUID) -> Response:
 def read(product: Product, *, thumb: bool) -> bytes:
     if not product.image_key:
         raise NotFound("This product has no image.")
-    try:
-        return file_path(product.image_key, thumb=thumb).read_bytes()
-    except FileNotFoundError as exc:
+    data = get_storage().get(object_name(product.image_key, thumb=thumb))
+    if data is None:
         log.error("product %s: image file %s is missing", product.id, product.image_key)
-        raise NotFound("The image file is missing. Upload the image again.") from exc
+        raise NotFound("The image file is missing. Upload the image again.")
+    return data

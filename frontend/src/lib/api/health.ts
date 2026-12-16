@@ -14,7 +14,7 @@ export interface Health {
 
 export interface Readiness {
   status: 'ready' | 'degraded'
-  database: 'ok' | 'unavailable' | 'not_configured'
+  database: 'ok' | 'unavailable' | 'not_configured' | 'misconfigured'
 }
 
 const POLL_MS = 30_000

@@ -4,8 +4,8 @@
 
 **Status:**
 - **Phase 1 tables are implemented** (migration `0002`). §0 below describes them exactly as built.
-- **Phase 2 procurement tables are implemented** (migration `0003`). See [phase-2.md §5](phase-2.md#5-database-migration-0003); they supersede §4.3 below.
-- **Phase 3 quality, batch and inventory tables are implemented** (migration `0004`). See [phase-3.md §5 and §8](phase-3.md#5-inventory-ledger-and-balances); they supersede §4.4–§4.5 below. Note: the ledger starts at putaway (not at QC), and there is no RECEIVING staging location.
+- **Phase 2 procurement tables are implemented** (migration `0003`). See [phase-2.md §5](archive/phase-2.md#5-database-migration-0003); they supersede §4.3 below.
+- **Phase 3 quality, batch and inventory tables are implemented** (migration `0004`). See [phase-3.md §5 and §8](archive/phase-3.md#5-inventory-ledger-and-balances); they supersede §4.4–§4.5 below. Note: the ledger starts at putaway (not at QC), and there is no RECEIVING staging location.
 - §1–§6 are the forward design for later phases. Where §4.1/§4.2 differ from §0, §0 is authoritative.
 
 ---
@@ -260,7 +260,7 @@ erDiagram
 
 ### 4.5 Inventory
 
-> **As built (Phase 3–4):** the ledger is `inventory_movements` (types PUTAWAY, QUARANTINE_PLACEMENT, TRANSFER_OUT/IN, ADJUSTMENT_INCREASE/DECREASE, RECONCILIATION_INCREASE/DECREASE, WASTAGE; UNIQUE `dedupe_key`; sign CHECK). Transfers are single-line `stock_transfers` (same or cross warehouse, with IN_TRANSIT); `stock_adjustments` have DRAFT → PENDING_APPROVAL → APPROVED → APPLIED; physical counts are `stock_counts` / `stock_count_lines`. Reservation columns arrive in Phase 5. See [phase-4.md](phase-4.md).
+> **As built (Phase 3–4):** the ledger is `inventory_movements` (types PUTAWAY, QUARANTINE_PLACEMENT, TRANSFER_OUT/IN, ADJUSTMENT_INCREASE/DECREASE, RECONCILIATION_INCREASE/DECREASE, WASTAGE; UNIQUE `dedupe_key`; sign CHECK). Transfers are single-line `stock_transfers` (same or cross warehouse, with IN_TRANSIT); `stock_adjustments` have DRAFT → PENDING_APPROVAL → APPROVED → APPLIED; physical counts are `stock_counts` / `stock_count_lines`. Reservation columns arrive in Phase 5. See [phase-4.md](archive/phase-4.md).
 
 | Table | Key columns | Constraints / notes |
 |---|---|---|
@@ -328,7 +328,7 @@ erDiagram
 
 ## 7. Phase 5: sales orders, reservations, picking, dispatch
 
-> Signed off 2026-11-20 and built in migration 0006 (see [phase-5.md](phase-5.md)). As built, picking lines also store `dispatched_*`, and `to_pick_*` is NULL for units a line did not order. Replaces the early sketch in §4.6 (`customer_orders`, `order_allocations`, `dispatch_items`).
+> Signed off 2026-11-20 and built in migration 0006 (see [phase-5.md](archive/phase-5.md)). As built, picking lines also store `dispatched_*`, and `to_pick_*` is NULL for units a line did not order. Replaces the early sketch in §4.6 (`customer_orders`, `order_allocations`, `dispatch_items`).
 
 ### 7.1 Tables
 
@@ -363,7 +363,7 @@ Candidates: product, grade (exact if specified), warehouse, saleable, available 
 
 ## 8. Phase 6: dashboard, alerts, analytics, reports
 
-> Signed off 2026-11-21 and built in migration 0007 (see [phase-6.md](phase-6.md)). Dashboard, analytics and reports are **read-only** queries over existing tables (no new stock logic: they reuse `stock.stock_summary`, `inventory_views` and the ledger). Only alerts add tables.
+> Signed off 2026-11-21 and built in migration 0007 (see [phase-6.md](archive/phase-6.md)). Dashboard, analytics and reports are **read-only** queries over existing tables (no new stock logic: they reuse `stock.stock_summary`, `inventory_views` and the ledger). Only alerts add tables.
 
 ### 8.1 New tables
 

@@ -14,12 +14,13 @@ dependencies = [
     "argon2-cffi>=23.1",
     "pyjwt>=2.10",
     "reportlab>=4.2",
+    # Server-side calls to Supabase Storage (product photos).
+    "httpx>=0.28",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=8.3",
-    "httpx>=0.28",
     "ruff>=0.8",
     "mypy>=1.13",
     "pypdf>=5.1",

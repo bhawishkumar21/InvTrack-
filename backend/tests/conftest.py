@@ -1,8 +1,8 @@
 """Test fixtures.
 
 Unit tests need nothing external. Database tests (anything using the `db`/`client` fixtures)
-run against a real PostgreSQL given by TEST_DATABASE_URL (default: the local Docker container
-`invtrack-postgres-dev`, database `invtrack_test`). The schema is built by running the real
+run against a real PostgreSQL given by TEST_DATABASE_URL (from the environment, or from the
+git-ignored backend/.env.test; there is no built-in default). The schema is built by running the real
 Alembic migrations (upgrade -> downgrade -> upgrade), and every test runs inside a
 transaction that is rolled back afterwards.
 """
@@ -27,11 +27,59 @@ from app.db.session import get_db, get_engine, get_sessionmaker
 from app.models.identity import Role, User
 from app.models.warehouse import Warehouse
 
-TEST_DATABASE_URL = os.environ.get(
-    "TEST_DATABASE_URL",
-    "postgresql+psycopg://invtrack:invtrack_dev_only@127.0.0.1:54329/invtrack_test",
+
+def _test_database_url() -> str:
+    """TEST_DATABASE_URL from the environment; otherwise from backend/.env.test (git-ignored,
+    holds only TEST_DATABASE_URL, e.g. the native PostgreSQL 17 test database on port 5433);
+    otherwise "" (unset). There is deliberately no hardcoded default: credentials never live in
+    the repository, and the database fixtures fail with setup instructions instead. Only this
+    one key is read from the file: the application's backend/.env is never read by the tests."""
+    if os.environ.get("TEST_DATABASE_URL"):
+        return os.environ["TEST_DATABASE_URL"]
+    env_test = Path(__file__).resolve().parents[1] / ".env.test"
+    if env_test.is_file():
+        for line in env_test.read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key.strip() == "TEST_DATABASE_URL" and value.strip():
+                return value.strip().strip('"').strip("'")
+    return ""
+
+
+TEST_DATABASE_URL = _test_database_url()
+
+#: Shown when no test database is configured (only tests that need the database fail).
+MISSING_TEST_DATABASE_URL = (
+    "TEST_DATABASE_URL is not set. Database tests need a disposable local PostgreSQL test "
+    "database (its name must contain 'test'; the suite drops and rebuilds the invtrack schema). "
+    "Either create backend/.env.test (git-ignored) with one line: "
+    "TEST_DATABASE_URL=postgresql+psycopg://<user>:<password>@127.0.0.1:<port>/<name>_test, "
+    "or set the TEST_DATABASE_URL environment variable. Never point it at a production database."
 )
 TEST_JWT_SECRET = "test-secret-" + "x" * 52
+
+#: Opt-in for a REMOTE test database (e.g. a separate Supabase project used only for tests):
+#: set to "<host>/<database>" of TEST_DATABASE_URL exactly. Never the production project.
+DISPOSABLE_ENV = "INVTRACK_TEST_DB_DISPOSABLE"
+
+
+def disposable_problem(url: str, declared: str | None) -> str | None:
+    """The suite DROPS and rebuilds the whole invtrack schema. Refuse any database that is not
+    clearly a throwaway test database (returns the reason, or None when it is safe)."""
+    from sqlalchemy.engine import make_url
+
+    u = make_url(url)
+    host, name = (u.host or "").lower(), (u.database or "").lower()
+    if host in ("127.0.0.1", "localhost", "::1") and "test" in name:
+        return None
+    if declared and declared.strip().lower() == f"{host}/{name}":
+        return None
+    return (
+        f"TEST_DATABASE_URL points at {host}/{name}, which is not a local *test* database. "
+        "The test suite deletes and rebuilds the whole invtrack schema there. If (and only if) "
+        f"that database is a disposable test database, set {DISPOSABLE_ENV}={host}/{name}."
+    )
+
+
 PASSWORD = "Str0ng-Test-Passw0rd"
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
@@ -68,10 +116,15 @@ def _alembic_config() -> Config:
 
 @pytest.fixture(scope="session")
 def migrated_engine() -> Iterator[Engine]:
+    if not TEST_DATABASE_URL:
+        pytest.fail(MISSING_TEST_DATABASE_URL, pytrace=False)
+    problem = disposable_problem(TEST_DATABASE_URL, os.environ.get(DISPOSABLE_ENV))
+    if problem:
+        pytest.exit(f"REFUSING TO RUN: {problem}", returncode=4)
     # Same connect-time search_path as alembic/env.py (see comment there).
     engine = create_engine(
         TEST_DATABASE_URL,
-        connect_args={"connect_timeout": 5, "options": "-c search_path=public"},
+        connect_args={"connect_timeout": 5, "options": "-c search_path=public -c timezone=UTC"},
     )
     try:
         with engine.connect() as conn:
@@ -79,7 +132,8 @@ def migrated_engine() -> Iterator[Engine]:
     except Exception as exc:  # pragma: no cover - environment problem, fail loudly
         pytest.fail(
             f"Test database unreachable at TEST_DATABASE_URL ({type(exc).__name__}). "
-            "Start it with: docker start invtrack-postgres-dev",
+            "Native PostgreSQL 17 (backend/.env.test): start the Windows service "
+            "postgresql-x64-17 (needs administrator rights), then check the URL.",
             pytrace=False,
         )
     with engine.begin() as conn:

@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     app_name: str = "InvTrack Industrial"
     business_timezone: str = "Asia/Karachi"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    #: "text" (readable) or "json" (one object per line, for hosted log search).
+    log_format: Literal["text", "json"] = "text"
 
     database_url: str = Field(default="", repr=False)
     migration_database_url: str = Field(default="", repr=False)
@@ -32,8 +34,22 @@ class Settings(BaseSettings):
     alert_auto_evaluate_minutes: int = 5
     #: Upper bound on rows in one CSV / PDF report export.
     report_export_max_rows: int = 10000
-    #: Folder for uploaded files (product photos). In Docker this is a named volume.
+    #: Where product photos are kept: "local" (the media_dir folder; development and tests) or
+    #: "supabase" (a private Supabase Storage bucket; required when deployed, because the disk
+    #: of a hosted web service is temporary and is wiped on every deploy / restart).
+    media_storage: Literal["local", "supabase"] = "local"
+    #: Folder for uploaded files when media_storage=local.
     media_dir: str = "media"
+    #: Supabase project URL (https://<project-ref>.supabase.co) and a SERVER-ONLY key with full
+    #: access: the secret key (sb_secret_...) or the legacy service_role key. Never give this key
+    #: to the browser; the web app reaches photos only through this API.
+    supabase_url: str = ""
+    supabase_service_role_key: str = Field(default="", repr=False)
+    #: Private bucket for product photos (created by `python -m app.cli storage-setup`).
+    supabase_storage_bucket: str = Field(
+        default="product-media", pattern=r"^[a-z0-9][a-z0-9_.-]{2,62}$"
+    )
+    supabase_storage_timeout_seconds: float = Field(default=20, gt=0, le=120)
     #: Largest product photo accepted for upload (the stored copy is re-encoded and smaller).
     product_image_max_bytes: int = Field(default=5 * 1024 * 1024, ge=100_000)
 
@@ -109,6 +125,16 @@ class Settings(BaseSettings):
         for origin in self.cors_origins:
             if origin == "*" or not origin.startswith("https://") or "localhost" in origin:
                 problems.append(f"CORS_ORIGINS entry is not an https production origin: {origin}")
+        if self.media_storage != "supabase":
+            problems.append(
+                "MEDIA_STORAGE must be supabase when deployed "
+                "(a hosted service's disk is temporary)."
+            )
+        else:
+            if not self.supabase_url.startswith("https://"):
+                problems.append("SUPABASE_URL must be the https project URL.")
+            if not self.supabase_service_role_key:
+                problems.append("SUPABASE_SERVICE_ROLE_KEY is not set.")
         if self.log_level == "DEBUG":
             problems.append("LOG_LEVEL=DEBUG is not allowed in a deployed environment.")
         return problems

@@ -2,7 +2,7 @@
 
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 
 from app.core.config import DB_SCHEMA
@@ -49,3 +49,23 @@ def test_models_and_migrations_are_in_sync(migrated_engine: Engine) -> None:
         )
         diffs = compare_metadata(ctx, Base.metadata)
     assert diffs == []
+
+
+def test_every_table_has_row_level_security(migrated_engine: Engine) -> None:
+    """ADR-013: on Supabase, data is reachable only through FastAPI. Every application table
+    keeps RLS on (with no policies), so Supabase's Data API roles can never read or change it
+    even if the schema were exposed by mistake. Migration 0013 covered the 0009-0012 tables."""
+    with migrated_engine.connect() as conn:
+        missing = (
+            conn.execute(
+                text(
+                    "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+                    " WHERE n.nspname = :s AND c.relkind = 'r' AND NOT c.relrowsecurity"
+                    " AND c.relname <> 'alembic_version' ORDER BY 1"
+                ),
+                {"s": DB_SCHEMA},
+            )
+            .scalars()
+            .all()
+        )
+    assert missing == [], f"tables without ROW LEVEL SECURITY: {missing}"

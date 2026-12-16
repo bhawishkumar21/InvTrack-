@@ -62,10 +62,15 @@ def _max_chars(limit: int) -> Callable[[str | None], str | None]:
 
 
 OptText = Annotated[str | None, BeforeValidator(_blank_to_none), AfterValidator(_max_chars(2000))]
+
+#: Optional phone. Blank -> None. The length / pattern constraints sit on the `str` branch of the
+#: union only, so None is never checked against them (a Field constraint on `str | None` is also
+#: applied to None in this pydantic version and fails with a server error), while the OpenAPI
+#: schema still documents them.
+PHONE_PATTERN = r"^[0-9+()\-.\s]{3,40}$"
 Phone = Annotated[
-    str | None,
+    Annotated[str, Field(max_length=40, pattern=PHONE_PATTERN)] | None,
     BeforeValidator(_blank_to_none),
-    Field(max_length=40, pattern=r"^[0-9+()\-.\s]{3,40}$"),
 ]
 Email = Annotated[str, BeforeValidator(_strip), AfterValidator(_email), Field(max_length=254)]
 
@@ -91,8 +96,11 @@ def _unit(v: object) -> object:
     return v.strip().lower() if isinstance(v, str) else v
 
 
+#: Optional email. Blank -> None; a present value must be a valid address of at most 254 chars
+#: (constraints on the `str` branch only, as for `Phone`).
 OptEmail = Annotated[
-    str | None, BeforeValidator(_blank_to_none), AfterValidator(_email), Field(max_length=254)
+    Annotated[str, Field(max_length=254), AfterValidator(_email)] | None,
+    BeforeValidator(_blank_to_none),
 ]
 
 

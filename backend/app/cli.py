@@ -93,6 +93,15 @@ def main(argv: list[str] | None = None) -> int:
     o.add_argument("--out", required=True)
     e = sub.add_parser("evaluate-alerts", help="Evaluate alert rules (for scheduled runs)")
     e.add_argument("--if-stale", action="store_true", help="Skip if evaluated recently")
+    sub.add_parser(
+        "storage-setup", help="Create the private Supabase Storage bucket for product photos"
+    )
+    c = sub.add_parser(
+        "storage-copy",
+        help="Copy product photos from a local media folder into the configured storage",
+    )
+    c.add_argument("--from", dest="source", required=True, help="Old media folder (read only)")
+    c.add_argument("--dry-run", action="store_true", help="Report only; upload nothing")
     args = parser.parse_args(argv)
     if args.command == "create-superadmin":
         return create_superadmin(args.email, args.name, args.allow_additional)
@@ -100,7 +109,52 @@ def main(argv: list[str] | None = None) -> int:
         return export_openapi(args.out)
     if args.command == "evaluate-alerts":
         return evaluate_alerts(args.if_stale)
+    if args.command == "storage-setup":
+        return storage_setup()
+    if args.command == "storage-copy":
+        return storage_copy(args.source, args.dry_run)
     return 1
+
+
+def storage_setup() -> int:
+    """Create the product-photo bucket (private, JPEG only). Safe to run again."""
+    from app.core.config import get_settings
+    from app.services.media_storage import SupabaseStorage, get_storage
+
+    store = get_storage()
+    if not isinstance(store, SupabaseStorage):
+        print("MEDIA_STORAGE is not 'supabase': nothing to set up.")
+        return 1
+    limit = get_settings().product_image_max_bytes
+    result = store.ensure_private_bucket(file_size_limit=limit)
+    print(f'Bucket "{store.bucket}": {result} (private, image/jpeg only).')
+    return 0
+
+
+def storage_copy(source: str, dry_run: bool) -> int:
+    from pathlib import Path
+
+    from app.services.media_copy import copy_product_media
+    from app.services.media_storage import LocalStorage, SupabaseStorage, get_storage
+
+    if not (Path(source) / "products").is_dir():
+        print(f"No 'products' folder inside {source}.")
+        return 1
+    target = get_storage()
+    if not isinstance(target, SupabaseStorage):
+        print("MEDIA_STORAGE is not 'supabase': refusing to copy into the local folder.")
+        return 1
+    with get_sessionmaker()() as db:
+        r = copy_product_media(db, LocalStorage(source), target, dry_run=dry_run)
+    verb = "would copy" if dry_run else "copied and verified"
+    print(f"Products with a photo: {r.products}")
+    print(f"Files {verb}: {len(r.copied)}; already present (identical): {len(r.already_present)}")
+    for name in r.missing_in_source:
+        print(f"MISSING in source folder: {name}")
+    for name, why in r.failed:
+        print(f"FAILED: {name}: {why}")
+    print("RESULT: OK" if r.ok else "RESULT: PROBLEMS FOUND (see above); nothing was deleted.")
+    return 0 if r.ok else 2
 
 
 def evaluate_alerts(only_if_stale: bool) -> int:

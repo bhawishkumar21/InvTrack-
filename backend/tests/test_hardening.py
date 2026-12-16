@@ -137,8 +137,21 @@ def test_deployed_environment_refuses_unsafe_settings(monkeypatch: Any) -> None:
         database_url="postgresql+psycopg://u:p@db.example.com:5432/app?sslmode=require",
         jwt_secret="Zx9-" + "".join(chr(65 + i % 26) + str(i) for i in range(20)),
         cors_origins=["https://invtrack.example.com"],
+        media_storage="supabase",
+        supabase_url="https://abcdefghijklmnop.supabase.co",
+        supabase_service_role_key="sb_secret_test-not-a-real-key",
     )
     assert good.configuration_problems() == []
+    # Deployed photos must go to Supabase Storage: a hosted service's local disk is temporary.
+    local = good.model_copy(update={"media_storage": "local"})
+    assert any("MEDIA_STORAGE" in p for p in local.configuration_problems())
+    half = good.model_copy(
+        update={"supabase_url": "http://x.supabase.co", "supabase_service_role_key": ""}
+    )
+    assert len(half.configuration_problems()) == 2
+    assert "sb_secret" not in " ".join(
+        half.configuration_problems() + local.configuration_problems()
+    )
     weak = good.model_copy(
         update={
             "jwt_secret": "a" * 40,

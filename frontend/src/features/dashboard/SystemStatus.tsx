@@ -59,6 +59,7 @@ export function SystemStatus() {
       ok: ['ok', 'Connected'],
       not_configured: ['warn', 'Not configured'],
       unavailable: ['error', 'Unavailable'],
+      misconfigured: ['error', 'Misconfigured connection'],
     } as const
     ;[dbTone, dbValue] = map[ready.data.database]
   }

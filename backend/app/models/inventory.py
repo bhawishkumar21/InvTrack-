@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
 KG = Numeric(12, 3)
 
-#: Movement types (see docs/phase-3.md):
+#: Movement types (see docs/archive/phase-3.md):
 #:   PUTAWAY               accepted batch quantity placed into a saleable BIN (first stock-in)
 #:   QUARANTINE_PLACEMENT  rejected (quarantine) batch quantity placed into a QUARANTINE location
 #:   TRANSFER_OUT / IN     internal transfer between locations (linked pair)
